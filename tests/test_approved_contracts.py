@@ -113,7 +113,7 @@ def test_bounded_gateway_recovery_and_configured_vin(monkeypatch):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('codes, ok', [((2, 0), True), ((2, 2), False)])
+@pytest.mark.parametrize('codes, ok', [((2, 0), True), ((2, 2), False), ((15016, 0), True), ((15016, 15016), False)])
 def test_gateway_relogin_when_session_taken_over(monkeypatch, codes, ok):
     bodies = iter(codes)
 

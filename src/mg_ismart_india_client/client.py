@@ -67,8 +67,8 @@ STATUS_DELAY = 1.5
 # the session is no longer valid and the caller must log in again.
 STATUS_RESULT_PENDING = (0, 4, 6)
 STATUS_RESULT_SESSION_INVALID = 2
-# 7: token expired; 2: another login took over the account (one session per account).
-GATEWAY_SESSION_INVALID_CODES = (2, 7)
+# 2: login invalid; 7: token expired; 15016: signed in on another device.
+GATEWAY_SESSION_INVALID_CODES = (2, 7, 15016)
 # The charge request answers result 5 when the server will not serve the charging
 # frame to this account -- observed live on a secondary (shared) account, whose
 # charging telemetry is gated server-side, while the owner account gets result 0
@@ -280,6 +280,8 @@ def parse_status(raw: dict[str, Any]) -> Status:
         raw=raw,
         power_mode_raw=_int(basic.get("powerMode"), 0, 255),
         engine_status_raw=_int(basic.get("engineStatus"), 0, 255),
+        current_journey_id=_int(basic.get("currentJourneyID"), 0, 2147483647),
+        current_journey_distance_raw=_int(basic.get("currentJourneyDistance"), 0, 65535),
         side_lights_on=_bool(basic.get("sideLightStatus")),
         dipped_beam_on=_bool(basic.get("dippedBeamStatus")),
         main_beam_on=_bool(basic.get("mainBeamStatus")),

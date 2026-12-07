@@ -96,6 +96,10 @@ ruff check src tests
 
 ## Release notes
 
+### 1.3.0
+
+- Sign in again when the gateway answers code 15016 (account signed in on another device). Add `Status.current_journey_id` and `Status.current_journey_distance_raw`.
+
 ### 1.2.0
 
 - `control_heated_seats()` takes optional `driver` and `passenger`; a seat left out keeps the level from the last status read.

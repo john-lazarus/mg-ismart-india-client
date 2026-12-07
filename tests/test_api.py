@@ -84,10 +84,13 @@ def test_status_parser():
                 "fuelRange": 123,
                 "mileage": 456,
                 "batteryVoltage": 140,
+                "currentJourneyID": 123456,
+                "currentJourneyDistance": 78,
             },
         }
     )
     assert s.locked is True and s.fuel_level == 50 and s.aux_battery_voltage == 14
+    assert s.current_journey_id == 123456 and s.current_journey_distance_raw == 78
 
 
 def test_tyre_pressure_parser():

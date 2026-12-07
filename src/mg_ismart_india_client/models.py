@@ -162,6 +162,9 @@ class Status:
     main_beam_on: bool | None = None
     front_left_seat_heat_level: int | None = None
     front_right_seat_heat_level: int | None = None
+    # Journey id changes when the car starts a new journey; distance is the car's raw value, unit not confirmed.
+    current_journey_id: int | None = None
+    current_journey_distance_raw: int | None = None
 
     @property
     def is_moving(self) -> bool:
