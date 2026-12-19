@@ -78,6 +78,24 @@ GATEWAY_SESSION_INVALID_CODES = (2, 7, 15016)
 # aborting the whole call.
 CHARGE_RESULT_UNAVAILABLE = (5,)
 TYRE_PSI_PER_UNIT = 0.2
+# Per-model tyre pressure scales (psi per raw integer unit). The default 0.2 was
+# derived in #3 from a vehicle where raw 169 -> 33.8 psi, 177 -> 35.4 psi.
+# On the MG Gloster (issue #11), inferred raw bytes [87, 90, 91, 92] corresponded
+# to MG iSMART app readings [33.5, 34.7, 35.1, 35.9] psi (~0.386 psi/unit linear).
+TYRE_PSI_PER_UNIT_BY_MODEL: tuple[tuple[str, float], ...] = (("gloster", 0.386),)
+
+
+def tyre_psi_per_unit(vehicle: Vehicle | None) -> float:
+    """Return the tyre pressure scale (psi/unit) for a vehicle model."""
+    if vehicle is None:
+        return TYRE_PSI_PER_UNIT
+    haystack = " ".join(
+        part for part in (vehicle.model, vehicle.series) if part
+    ).lower()
+    for token, scale in TYRE_PSI_PER_UNIT_BY_MODEL:
+        if token in haystack:
+            return scale
+    return TYRE_PSI_PER_UNIT
 LOGIN_DISPATCHER_TEMPLATE_HEX = (
     "11005600882c60c183060c183060c183060c183060c183060c183060c183060c183060c183"
     "060c183060c183060c183060c1ab06200000000020200468acf134468acf1342468acf134"
@@ -123,11 +141,12 @@ def _tenths(v: Any) -> float | None:
     return None if i is None else i / 10
 
 
-def _tyre_psi(v: Any) -> float | None:
-    # Scale derived from captured frames checked against the MG India app's
-    # own readout: raw 169 -> 33.8 psi, 177 -> 35.4 psi, i.e. 0.2 psi/unit.
+def _tyre_psi(v: Any, psi_per_unit: float = TYRE_PSI_PER_UNIT) -> float | None:
+    # Default scale (0.2 psi/unit) derived from captured frames checked against
+    # the MG India app's own readout: raw 169 -> 33.8 psi, 177 -> 35.4 psi.
+    # Some models (e.g. MG Gloster, issue #11) use a different scale.
     i = _int(v, 1, 255)
-    return None if i is None else round(i * TYRE_PSI_PER_UNIT, 1)
+    return None if i is None else round(i * psi_per_unit, 1)
 
 
 # asn1tools decodes an ENUMERATED to its identifier, so gpsStatus arrives as
@@ -204,7 +223,9 @@ def parse_vehicle(raw: dict[str, Any]) -> Vehicle:
     )
 
 
-def parse_status(raw: dict[str, Any]) -> Status:
+def parse_status(
+    raw: dict[str, Any], *, tyre_psi_per_unit: float = TYRE_PSI_PER_UNIT
+) -> Status:
     basic = raw.get("basicVehicleStatus", raw)
     locked = _bool(basic.get("lockStatus"))
     driver_door = _bool(basic.get("driverDoor"))
@@ -261,17 +282,24 @@ def parse_status(raw: dict[str, Any]) -> Status:
         range_km=_tenths(basic.get("fuelRange")),
         odometer_km=_tenths(basic.get("mileage")),
         aux_battery_voltage=_tenths(basic.get("batteryVoltage")),
-        front_left_tyre_psi=_tyre_psi(basic.get("frontLeftTyrePressure")),
+        front_left_tyre_psi=_tyre_psi(
+            basic.get("frontLeftTyrePressure"), tyre_psi_per_unit
+        ),
         # "frontRrightTyrePressure" is how the field is spelled in the ASN.1
         # schema the server encodes with; keep the sane spelling as a fallback
         # in case it is ever corrected.
         front_right_tyre_psi=_tyre_psi(
             basic.get("frontRrightTyrePressure")
             if basic.get("frontRrightTyrePressure") is not None
-            else basic.get("frontRightTyrePressure")
+            else basic.get("frontRightTyrePressure"),
+            tyre_psi_per_unit,
         ),
-        rear_left_tyre_psi=_tyre_psi(basic.get("rearLeftTyrePressure")),
-        rear_right_tyre_psi=_tyre_psi(basic.get("rearRightTyrePressure")),
+        rear_left_tyre_psi=_tyre_psi(
+            basic.get("rearLeftTyrePressure"), tyre_psi_per_unit
+        ),
+        rear_right_tyre_psi=_tyre_psi(
+            basic.get("rearRightTyrePressure"), tyre_psi_per_unit
+        ),
         tyre_monitor_status=_int(basic.get("wheelTyreMonitorStatus"), 0, 255),
         can_bus_active=_bool(basic.get("canBusActive")),
         last_can_activity=_int(basic.get("timeOfLastCANBUSActivity")),
@@ -791,7 +819,9 @@ class MgIndiaClient:
             if payload is None:
                 # A current status frame is required before charging is polled.
                 return None, None
-            status_obj = parse_status(payload)
+            status_obj = parse_status(
+                payload, tyre_psi_per_unit=tyre_psi_per_unit(self.vehicle)
+            )
         if need_charge:
             charge_obj = await self._poll_request(
                 self._post_charge_frame,
