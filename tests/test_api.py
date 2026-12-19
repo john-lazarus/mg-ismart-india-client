@@ -9,6 +9,7 @@ from mg_ismart_india_client.client import (
     discover_capabilities,
     encode_login_app,
     parse_status,
+    tyre_psi_per_unit,
     parse_vehicle,
 )
 from mg_ismart_india_client.crypto import (
@@ -125,6 +126,58 @@ def test_tyre_pressure_absent_or_zero_is_none():
     assert s.front_left_tyre_psi is None
     assert s.front_right_tyre_psi is None
     assert s.tyre_monitor_status is None
+
+
+def test_tyre_pressure_scale_lookup_by_model():
+    from mg_ismart_india_client.models import Vehicle
+
+    assert tyre_psi_per_unit(None) == 0.2
+    assert (
+        tyre_psi_per_unit(
+            Vehicle(vin="VIN1", name="ZS EV", model="ZS EV", series="ZS11")
+        )
+        == 0.2
+    )
+    assert (
+        tyre_psi_per_unit(
+            Vehicle(
+                vin="VIN2",
+                name="MG Gloster",
+                model="GLOSTER Diesel 2.0 Twin Turbo 4x4 6 seater 8 AT Savvy BSVI",
+                series=None,
+            )
+        )
+        == 0.386
+    )
+    assert (
+        tyre_psi_per_unit(
+            Vehicle(vin="VIN3", name="MG", model=None, series="GLOSTER")
+        )
+        == 0.386
+    )
+
+
+def test_tyre_pressure_parser_accepts_scale_override():
+    # MG Gloster (issue #11): inferred raw bytes vs MG iSMART app readings
+    # FL 34.7, FR 33.5, RL 35.1, RR 35.9 psi.
+    s = parse_status(
+        {
+            "statusTime": 1,
+            "basicVehicleStatus": {
+                "frontLeftTyrePressure": 90,
+                "frontRrightTyrePressure": 87,
+                "rearLeftTyrePressure": 91,
+                "rearRightTyrePressure": 92,
+                "wheelTyreMonitorStatus": 0,
+            },
+        },
+        tyre_psi_per_unit=0.386,
+    )
+    assert s.front_left_tyre_psi == 34.7
+    assert s.front_right_tyre_psi == 33.6
+    assert s.rear_left_tyre_psi == 35.1
+    assert s.rear_right_tyre_psi == 35.5
+    assert s.tyre_monitor_status == 0
 
 
 def test_decode_login_response_surfaces_server_error_message():
