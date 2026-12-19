@@ -299,7 +299,7 @@ def _patch_poll(monkeypatch, client, *, status_frames, charge_frames):
     monkeypatch.setattr(client, "_post_status_frame", post_status)
     monkeypatch.setattr(client, "_post_charge_frame", post_charge)
     monkeypatch.setattr(client, "login", login)
-    monkeypatch.setattr(client_mod, "parse_status", lambda payload: payload)
+    monkeypatch.setattr(client_mod, "parse_status", lambda payload, **_: payload)
     monkeypatch.setattr(client_mod, "decode_status_and_charge", decode)
     return status_cursors, charge_cursors, logins
 

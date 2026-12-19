@@ -9,8 +9,8 @@ from mg_ismart_india_client.client import (
     discover_capabilities,
     encode_login_app,
     parse_status,
-    tyre_psi_per_unit,
     parse_vehicle,
+    tyre_psi_per_unit,
 )
 from mg_ismart_india_client.crypto import (
     MgIndiaApiError,

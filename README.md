@@ -96,6 +96,10 @@ ruff check src tests
 
 ## Release notes
 
+### 1.3.1
+
+- MG Gloster tyre pressures now read at the right scale (they showed about half). Thanks to @ashish1607.
+
 ### 1.3.0
 
 - Sign in again when the gateway answers code 15016 (account signed in on another device). Add `Status.current_journey_id` and `Status.current_journey_distance_raw`.

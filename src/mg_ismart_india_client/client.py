@@ -819,11 +819,8 @@ class MgIndiaClient:
             if payload is None:
                 # A current status frame is required before charging is polled.
                 return None, None
-            scale = tyre_psi_per_unit(self.vehicle)
-            status_obj = (
-                parse_status(payload)
-                if scale == TYRE_PSI_PER_UNIT
-                else parse_status(payload, tyre_psi_per_unit=scale)
+            status_obj = parse_status(
+                payload, tyre_psi_per_unit=tyre_psi_per_unit(self.vehicle)
             )
         if need_charge:
             charge_obj = await self._poll_request(
