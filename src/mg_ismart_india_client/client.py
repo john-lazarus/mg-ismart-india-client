@@ -83,7 +83,12 @@ TYRE_PSI_PER_UNIT = 0.2
 # On the MG Gloster (issue #11 / #12), fresh readings with inferred raw bytes
 # [84, 87, 88, 90] matched MG iSMART app readings [33.5, 34.7, 35.1, 35.9] psi
 # to 0.0 psi at 2.75 kPa/unit (0.0275 bar/unit ~= 0.3989 psi/unit).
-TYRE_PSI_PER_UNIT_BY_MODEL: tuple[tuple[str, float], ...] = (("gloster", 0.3989),)
+# Tokens match whole words in model + series.
+TYRE_PSI_PER_UNIT_BY_MODEL: tuple[tuple[str, float], ...] = (
+    ("gloster", 0.3989),
+    # ZS EV and Astor count in SAIC's 0.04 bar steps (Astor raw 56 = 32.5 psi).
+    ("zs", 0.58015),
+)
 
 
 def tyre_psi_per_unit(vehicle: Vehicle | None) -> float:
@@ -94,7 +99,7 @@ def tyre_psi_per_unit(vehicle: Vehicle | None) -> float:
         part for part in (vehicle.model, vehicle.series) if part
     ).lower()
     for token, scale in TYRE_PSI_PER_UNIT_BY_MODEL:
-        if token in haystack:
+        if re.search(rf"\b{token}\b", haystack):
             return scale
     return TYRE_PSI_PER_UNIT
 LOGIN_DISPATCHER_TEMPLATE_HEX = (

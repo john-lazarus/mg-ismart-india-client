@@ -134,9 +134,31 @@ def test_tyre_pressure_scale_lookup_by_model():
     assert tyre_psi_per_unit(None) == 0.2
     assert (
         tyre_psi_per_unit(
-            Vehicle(vin="VIN1", name="ZS EV", model="ZS EV", series="ZS11")
+            Vehicle(vin="VIN1", name="Windsor", model="WINDSOR EV", series="Windsor")
         )
         == 0.2
+    )
+    assert (
+        tyre_psi_per_unit(
+            Vehicle(
+                vin="VIN4",
+                name="ZS EV",
+                model="ZS EV EXCLUSIVE PRO",
+                series="ZS EV",
+            )
+        )
+        == 0.58015
+    )
+    assert (
+        tyre_psi_per_unit(
+            Vehicle(
+                vin="VIN5",
+                name="Astor",
+                model="ZS ASTOR VTi-TECH CVT SAVVY RED",
+                series="New ZS",
+            )
+        )
+        == 0.58015
     )
     assert (
         tyre_psi_per_unit(
@@ -178,6 +200,27 @@ def test_tyre_pressure_parser_accepts_scale_override():
     assert s.rear_left_tyre_psi == 35.1
     assert s.rear_right_tyre_psi == 35.9
     assert s.tyre_monitor_status == 0
+
+
+def test_tyre_pressure_parser_zs_bar_steps():
+    # Petrol Astor: raw 56/57 at 0.04 bar (0.58015 psi) per step.
+    s = parse_status(
+        {
+            "statusTime": 1,
+            "basicVehicleStatus": {
+                "frontLeftTyrePressure": 56,
+                "frontRrightTyrePressure": 57,
+                "rearLeftTyrePressure": 56,
+                "rearRightTyrePressure": 57,
+                "wheelTyreMonitorStatus": 0,
+            },
+        },
+        tyre_psi_per_unit=0.58015,
+    )
+    assert s.front_left_tyre_psi == 32.5
+    assert s.front_right_tyre_psi == 33.1
+    assert s.rear_left_tyre_psi == 32.5
+    assert s.rear_right_tyre_psi == 33.1
 
 
 def test_decode_login_response_surfaces_server_error_message():
