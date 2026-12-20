@@ -546,7 +546,11 @@ def test_server_errors_keep_code_and_a_safe_reason(monkeypatch):
     import asyncio
     import json
 
-    from mg_ismart_india_client import MgIndiaApiError, MgIndiaClient, MgIndiaServerError
+    from mg_ismart_india_client import (
+        MgIndiaApiError,
+        MgIndiaClient,
+        MgIndiaServerError,
+    )
     from mg_ismart_india_client import client as client_mod
 
     message = "Vehicle LSJW1234567890123 busy for 9876543210\x00 " + "x" * 400
