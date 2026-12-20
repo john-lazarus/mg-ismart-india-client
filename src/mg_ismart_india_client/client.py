@@ -229,6 +229,19 @@ def parse_vehicle(raw: dict[str, Any]) -> Vehicle:
     )
 
 
+def _vehicle_alerts(ext: Any) -> tuple[tuple[int, int], ...]:
+    """Raw (id, value) alert pairs in car order; malformed entries are dropped, never fatal."""
+    alerts = ext.get("vehicleAlerts") if isinstance(ext, dict) else None
+    if not isinstance(alerts, (list, tuple)) or len(alerts) > 64:
+        return ()
+    return tuple(
+        (a["id"], a["value"])
+        for a in alerts
+        if isinstance(a, dict)
+        and all(type(a.get(k)) is int and 0 <= a[k] <= 255 for k in ("id", "value"))
+    )
+
+
 def parse_status(
     raw: dict[str, Any], *, tyre_psi_per_unit: float = TYRE_PSI_PER_UNIT
 ) -> Status:
@@ -321,6 +334,7 @@ def parse_status(
         main_beam_on=_bool(basic.get("mainBeamStatus")),
         front_left_seat_heat_level=_int(basic.get("frontLeftSeatHeatLevel"), 0, 255),
         front_right_seat_heat_level=_int(basic.get("frontRightSeatHeatLevel"), 0, 255),
+        vehicle_alerts=_vehicle_alerts(raw.get("extendedVehicleStatus")),
     )
 
 
@@ -386,6 +400,40 @@ class MgIndiaLoginRejected(MgIndiaApiError):
 class MgIndiaMfaRequired(MgIndiaLoginRejected):
     """The account has multi-factor login on, which needs an SMS code this
     client cannot supply. Terminal until the user turns it off in the app."""
+
+
+class MgIndiaServerError(MgIndiaApiError):
+    """A definitive non-success answer from the MG server.
+
+    ``code`` is the gateway ``code`` or TAP ``result`` (or command status byte),
+    ``reason`` a short sanitized server message or ``None``, and ``failure_type``
+    the numeric command ``failureType`` when the car sent one. ``str()`` keeps
+    the message the client has always raised.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: int | str | None = None,
+        reason: str | None = None,
+        failure_type: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.reason = reason
+        self.failure_type = failure_type
+
+
+def _safe_reason(value: Any, limit: int = 160) -> str | None:
+    """Vendor text made safe to show: printable, VINs, emails and long digit runs redacted, bounded."""
+    if isinstance(value, (bytes, bytearray)):
+        value = bytes(value).decode("utf-8", "replace")
+    if not isinstance(value, str):
+        return None
+    text = " ".join("".join(c if c.isprintable() else " " for c in value).split())
+    text = re.sub(r"\b[A-HJ-NPR-Z0-9]{17}\b|\S+@\S+|\d{6,}", "[redacted]", text)
+    return text[:limit] or None
 
 
 # The MG iSMART India app caps the login password at 16 characters (its input
@@ -508,6 +556,8 @@ class MgIndiaClient:
         self._per_vin: dict[
             str, tuple[Vehicle | None, Capabilities, Status | None]
         ] = {}
+        # (phone, password, error type, error args) of the last definitive login refusal.
+        self._login_rejected: tuple[str, str, type, tuple] | None = None
 
     @asynccontextmanager
     async def for_vehicle(
@@ -529,6 +579,14 @@ class MgIndiaClient:
     def has_pin(self) -> bool:
         return bool(self.pin_hash)
 
+    def reset_login_rejection(self) -> None:
+        """Let login() try the same credentials again.
+
+        Call only after the user re-entered and confirmed them (for example a
+        reauthentication form), never on a timer or retry loop.
+        """
+        self._login_rejected = None
+
     def _next_event(self) -> int:
         self._event = (self._event + 1) & 0x7FFFFFFF
         return self._event
@@ -546,6 +604,10 @@ class MgIndiaClient:
         return f"{len(raw_without_length) + 4:04X}{raw_without_length}"
 
     async def login(self) -> None:
+        latched = self._login_rejected
+        if latched and latched[:2] == (self.phone, self.password):
+            # The server already refused these credentials; each POST costs a daily attempt.
+            raise latched[2](*latched[3])
         last_error: Exception | None = None
         for attempt in range(LOGIN_ATTEMPTS):
             body = self._build_login_body()
@@ -569,7 +631,8 @@ class MgIndiaClient:
                     try:
                         self.uid, self.token = decode_login_response(text)
                         return
-                    except MgIndiaLoginRejected:
+                    except MgIndiaLoginRejected as err:
+                        self._login_rejected = (self.phone, self.password, type(err), err.args)
                         # Server gave a definitive verdict (bad password,
                         # unregistered, daily-limit). Each POST counts against
                         # the daily attempt quota - do NOT retry, surface it now.
@@ -620,9 +683,13 @@ class MgIndiaClient:
                 raise MgIndiaApiError("Gateway session remains invalid after login")
             await self.login()
             return await self.gateway_get(path, params, _session_retry=False)
-        if parsed.get("code") not in (0, None):
-            raise MgIndiaApiError(
-                parsed.get("message") or f"Gateway error code {parsed.get('code')}"
+        code = parsed.get("code")
+        if code not in (0, None):
+            reason = _safe_reason(parsed.get("message"))
+            raise MgIndiaServerError(
+                reason or f"Gateway error code {code}",
+                code=code if isinstance(code, int) else _safe_reason(code, 32),
+                reason=reason,
             )
         return parsed
 
@@ -774,7 +841,11 @@ class MgIndiaClient:
                 if result in unavailable_results:
                     return None
                 if result not in STATUS_RESULT_PENDING:
-                    raise MgIndiaApiError(f"{label} failed: result {result}")
+                    raise MgIndiaServerError(
+                        f"{label} failed: result {result}",
+                        code=result,
+                        reason=_safe_reason(dispatcher.get("errorMessage")),
+                    )
                 frame = want(status_payload, charge)
                 if frame is not None:
                     return frame
@@ -806,6 +877,8 @@ class MgIndiaClient:
         :raises MgIndiaApiError: on a non-pending dispatcher result or a session
             that stays invalid across a re-login -- protocol/session faults, never
             reported as "no data".
+            A server result refusing the charge read after a decoded status
+            leaves the charge ``None`` instead.
         """
         operation_vin = self.vin
         if not self.token:
@@ -829,15 +902,20 @@ class MgIndiaClient:
                 payload, tyre_psi_per_unit=tyre_psi_per_unit(self.vehicle)
             )
         if need_charge:
-            charge_obj = await self._poll_request(
-                self._post_charge_frame,
-                lambda _status, charge: charge,
-                label,
-                unavailable_results=CHARGE_RESULT_UNAVAILABLE,
-                tolerate_framing_errors=True,
-                operation_vin=operation_vin,
-                charge=True,
-            )
+            try:
+                charge_obj = await self._poll_request(
+                    self._post_charge_frame,
+                    lambda _status, charge: charge,
+                    label,
+                    unavailable_results=CHARGE_RESULT_UNAVAILABLE,
+                    tolerate_framing_errors=True,
+                    operation_vin=operation_vin,
+                    charge=True,
+                )
+            except MgIndiaServerError:
+                # Status is already decoded; a server refusal of the optional charge read must not discard it.
+                if status_obj is None:
+                    raise
         return status_obj, charge_obj
 
     async def status(self, *, include_charge: bool = False) -> Status:
@@ -979,7 +1057,11 @@ class MgIndiaClient:
             if result == 2 and login_attempt == 0:
                 await self.login()
                 continue
-            raise MgIndiaApiError(f"PIN verification failed: result {result}")
+            raise MgIndiaServerError(
+                f"PIN verification failed: result {result}",
+                code=result,
+                reason=_safe_reason(dispatcher.get("errorMessage")),
+            )
         raise MgIndiaApiError("PIN verification failed after token refresh")
 
     async def _control(
@@ -1027,7 +1109,13 @@ class MgIndiaClient:
                 if status == b"\x02":
                     return
                 if status not in (None, b"\x01"):
-                    raise MgIndiaApiError(f"{name} failed: status {status!r}")
+                    failure = control.get("failureType")
+                    raise MgIndiaServerError(
+                        f"{name} failed: status {status!r}",
+                        code=status[0] if isinstance(status, (bytes, bytearray)) and len(status) == 1 else None,
+                        reason=_safe_reason(dispatcher.get("errorMessage")),
+                        failure_type=failure if type(failure) is int and 0 <= failure <= 255 else None,
+                    )
             event_id = dispatcher.get("eventID", event_id)
             if not event_id:
                 raise MgIndiaCommandIndeterminate(f"{name} completion unknown: no polling cursor")

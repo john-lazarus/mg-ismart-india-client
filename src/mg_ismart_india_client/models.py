@@ -177,10 +177,18 @@ class Status:
     # Journey id changes when the car starts a new journey; distance is the car's raw value, unit not confirmed.
     current_journey_id: int | None = None
     current_journey_distance_raw: int | None = None
+    # Raw (id, value) pairs from extendedVehicleStatus.vehicleAlerts; meanings unconfirmed.
+    vehicle_alerts: tuple[tuple[int, int], ...] = ()
 
     @property
     def is_moving(self) -> bool:
-        """True when the GPS has a usable fix and reports a speed above 0 km/h."""
+        """True when the GPS has a usable fix and reports a speed above 0 km/h.
+
+        False when power mode and engine status are both reported 0: the car is
+        off and any GPS speed is stale. Missing flags keep the GPS answer.
+        """
+        if self.power_mode_raw == 0 and self.engine_status_raw == 0:
+            return False
         gps = self.gps
         return bool(
             gps is not None

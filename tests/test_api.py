@@ -418,3 +418,190 @@ def test_is_electric_exact_trim_fallback_and_status_soc():
     assert snap(fuel_level=0).battery_soc is None
     assert snap().battery_soc is None
     assert snap(charge=zero, fuel_level=64).battery_soc == 0.0
+
+
+def _login_session(posts, status=200):
+    class Response:
+        async def text(self):
+            return "x"
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    Response.status = status
+
+    class Session:
+        def post(self, *args, **kwargs):
+            posts.append(1)
+            return Response()
+
+    return Session()
+
+
+def test_login_rejection_is_latched_until_credentials_change(monkeypatch):
+    import asyncio
+
+    from mg_ismart_india_client import MgIndiaClient
+    from mg_ismart_india_client import client as client_mod
+
+    posts = []
+    verdicts = iter(
+        [
+            MgIndiaMfaRequired("mfa on"),
+            ("U" * 50, "T" * 40),
+            MgIndiaLoginRejected("limit"),
+            ("U" * 50, "T" * 40),
+        ]
+    )
+
+    def decode(_text):
+        verdict = next(verdicts)
+        if isinstance(verdict, Exception):
+            raise verdict
+        return verdict
+
+    monkeypatch.setattr(client_mod, "decode_login_response", decode)
+
+    async def run():
+        c = MgIndiaClient(_login_session(posts), "9876543210", "secret")
+        with pytest.raises(MgIndiaMfaRequired):
+            await c.login()
+        with pytest.raises(MgIndiaMfaRequired, match="mfa on") as err:
+            await c.login()
+        assert "secret" not in str(err.value)
+        assert len(posts) == 1  # the repeat never reached the server
+        c.password = "changed"
+        await c.login()
+        assert len(posts) == 2 and c.token == "T" * 40
+        with pytest.raises(MgIndiaLoginRejected):
+            await c.login()
+        with pytest.raises(MgIndiaLoginRejected):
+            await c.login()
+        assert len(posts) == 3
+        c.reset_login_rejection()  # user re-entered the same password
+        await c.login()
+        assert len(posts) == 4
+
+    asyncio.run(run())
+
+
+def test_transient_login_failure_is_not_latched(monkeypatch):
+    import asyncio
+
+    from mg_ismart_india_client import MgIndiaApiError, MgIndiaClient
+    from mg_ismart_india_client import client as client_mod
+
+    posts = []
+    monkeypatch.setattr(client_mod, "LOGIN_DELAY", 0)
+    c = MgIndiaClient(_login_session(posts, status=503), "9876543210", "secret")
+    for _ in range(2):
+        with pytest.raises(MgIndiaApiError, match="after retrying"):
+            asyncio.run(c.login())
+    assert len(posts) == 2 * client_mod.LOGIN_ATTEMPTS
+
+
+def test_is_moving_trusts_engine_off_over_stale_gps():
+    from mg_ismart_india_client import GpsPosition, GpsStatus, Status
+
+    gps = GpsPosition(12.9, 77.5, speed_kmh=40.0, gps_status=GpsStatus.FIX_3D)
+    assert Status(gps=gps, power_mode_raw=0, engine_status_raw=0).is_moving is False
+    assert Status(gps=gps).is_moving is True
+    assert Status(gps=gps, power_mode_raw=0).is_moving is True
+    assert Status(gps=gps, engine_status_raw=0).is_moving is True
+    assert Status(gps=gps, power_mode_raw=2, engine_status_raw=1).is_moving is True
+
+
+def test_status_vehicle_alerts_are_validated_raw_pairs():
+    from mg_ismart_india_client import parse_status
+
+    def alerts(value):
+        raw = {"basicVehicleStatus": {}, "extendedVehicleStatus": {"vehicleAlerts": value}}
+        return parse_status(raw).vehicle_alerts
+
+    assert alerts([{"id": 3, "value": 1}, {"id": 3, "value": 1}, {"id": 255, "value": 0}]) == (
+        (3, 1),
+        (3, 1),
+        (255, 0),
+    )
+    assert alerts(
+        [
+            {"id": 256, "value": 1},
+            {"id": "3", "value": 1},
+            {"id": True, "value": 1},
+            {"id": 4},
+            "junk",
+            {"id": 5, "value": 2},
+        ]
+    ) == ((5, 2),)
+    assert alerts([{"id": 1, "value": 1}] * 65) == ()
+    assert alerts(None) == ()
+    assert parse_status({"basicVehicleStatus": {}}).vehicle_alerts == ()
+    assert parse_status({"basicVehicleStatus": {}, "extendedVehicleStatus": "junk"}).vehicle_alerts == ()
+
+
+def test_server_errors_keep_code_and_a_safe_reason(monkeypatch):
+    import asyncio
+    import json
+
+    from mg_ismart_india_client import MgIndiaApiError, MgIndiaClient, MgIndiaServerError
+    from mg_ismart_india_client import client as client_mod
+
+    message = "Vehicle LSJW1234567890123 busy for 9876543210\x00 " + "x" * 400
+
+    class Response:
+        status, headers = 200, {}
+
+        async def text(self):
+            return json.dumps({"code": 1234, "message": message})
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    class Session:
+        def get(self, *args, **kwargs):
+            return Response()
+
+    monkeypatch.setattr(client_mod, "decrypt_gateway_body", lambda text, headers: text)
+    c = MgIndiaClient(Session(), "9876543210", "secret")
+    c.uid, c.token = "U" * 50, "T" * 40
+    with pytest.raises(MgIndiaServerError) as err:
+        asyncio.run(c.gateway_get("/synthetic"))
+    e = err.value
+    assert isinstance(e, MgIndiaApiError) and e.code == 1234
+    assert e.reason == str(e)
+    assert str(e).startswith("Vehicle [redacted] busy for [redacted] x")
+    assert len(e.reason) <= 160
+    assert "LSJW" not in e.reason and "9876543210" not in e.reason and "\x00" not in e.reason
+
+
+def test_command_rejection_keeps_failure_type(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from mg_ismart_india_client import MgIndiaClient, MgIndiaServerError
+    from mg_ismart_india_client import client as client_mod
+
+    c = MgIndiaClient(object(), "9876543210", "secret", vin="LSJW1234567890123")
+    c.uid, c.token = "U" * 50, "T" * 40
+    c.verify_pin = AsyncMock()
+    c._post_tap_frame = AsyncMock(return_value="x")
+    monkeypatch.setattr(client_mod, "encode_control_request", lambda *args: "body")
+    monkeypatch.setattr(
+        client_mod,
+        "decode_control_response",
+        lambda text: (
+            {"result": 0, "eventID": 5},
+            {"rvcReqType": bytes([5]), "rvcReqSts": b"\x03", "failureType": 7},
+        ),
+    )
+    with pytest.raises(MgIndiaServerError) as err:
+        asyncio.run(c._control("Test", 5, []))
+    assert (err.value.code, err.value.failure_type, err.value.reason) == (3, 7, None)
+    assert str(err.value) == "Test failed: status b'\\x03'"
+    assert c._post_tap_frame.await_count == 1  # no retry

@@ -489,15 +489,18 @@ def test_status_with_charge_returns_status_when_no_charge_frame(monkeypatch):
     assert result.charge is None
 
 
-def test_status_with_charge_raises_on_later_error_result(monkeypatch):
-    # A requested charging frame has not arrived, so a later protocol failure on
-    # the charge request must not be hidden by the status frame collected earlier.
-    with pytest.raises(MgIndiaApiError, match="result 9"):
-        _run_status(
-            monkeypatch,
-            status_frames=[({"result": 0, "eventID": 1}, STATUS_SENTINEL)],
-            charge_frames=[({"result": 9, "eventID": 1}, None)],
-        )
+def test_status_with_charge_keeps_status_when_charge_read_is_refused(monkeypatch):
+    # A server refusal of the optional charge read must not discard the status
+    # already collected, and must not cause a second status poll.
+    result, status_cursors, _charge_cursors, _logins = _run_status(
+        monkeypatch,
+        status_frames=[({"result": 0, "eventID": 1}, STATUS_SENTINEL)],
+        charge_frames=[({"result": 9, "eventID": 1}, None)],
+    )
+
+    assert result.status_time == STATUS_TIME
+    assert result.charge is None
+    assert status_cursors == [0]
 
 
 def test_status_with_charge_survives_a_declined_charge(monkeypatch):
@@ -612,3 +615,30 @@ def test_status_timeout_does_not_change_the_charge_poll_budget(monkeypatch):
     with pytest.raises(ChargingStatusUnavailable):
         asyncio.run(client.charge_status())
     assert len(charge_cursors) == 3
+
+
+def test_charge_refusal_still_surfaces_where_it_must(monkeypatch):
+    from mg_ismart_india_client import MgIndiaServerError
+
+    with pytest.raises(MgIndiaServerError) as err:
+        _run_charge_status(
+            monkeypatch, [({"result": 9, "errorMessage": b"Not\x00 allowed"}, None)]
+        )
+    assert (err.value.code, err.value.reason, str(err.value)) == (
+        9,
+        "Not allowed",
+        "Charge status failed: result 9",
+    )
+    ok = [({"result": 0, "eventID": 1}, STATUS_SENTINEL)]
+    with pytest.raises(MgIndiaApiError, match="does not match request"):
+        _run_status(
+            monkeypatch,
+            status_frames=list(ok),
+            charge_frames=[({"result": 9, "vin": "OTHERVIN000000000"}, None)],
+        )
+    with pytest.raises(MgIndiaApiError, match="session is invalid"):
+        _run_status(
+            monkeypatch,
+            status_frames=list(ok),
+            charge_frames=[({"result": 2}, None), ({"result": 2}, None)],
+        )
