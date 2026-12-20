@@ -96,6 +96,10 @@ ruff check src tests
 
 ## Release notes
 
+### 1.3.2
+
+- ZS EV and Astor tyre pressures now read in SAIC's 0.04 bar steps (they showed about a third of the real value). Gloster scale refined to 2.75 kPa per step from a fresher reading. Thanks to @ashish1607.
+
 ### 1.3.1
 
 - MG Gloster tyre pressures now read at the right scale (they showed about half). Thanks to @ashish1607.

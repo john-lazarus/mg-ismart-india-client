@@ -134,9 +134,31 @@ def test_tyre_pressure_scale_lookup_by_model():
     assert tyre_psi_per_unit(None) == 0.2
     assert (
         tyre_psi_per_unit(
-            Vehicle(vin="VIN1", name="ZS EV", model="ZS EV", series="ZS11")
+            Vehicle(vin="VIN1", name="Windsor", model="WINDSOR EV", series="Windsor")
         )
         == 0.2
+    )
+    assert (
+        tyre_psi_per_unit(
+            Vehicle(
+                vin="VIN4",
+                name="ZS EV",
+                model="ZS EV EXCLUSIVE PRO",
+                series="ZS EV",
+            )
+        )
+        == 0.58015
+    )
+    assert (
+        tyre_psi_per_unit(
+            Vehicle(
+                vin="VIN5",
+                name="Astor",
+                model="ZS ASTOR VTi-TECH CVT SAVVY RED",
+                series="New ZS",
+            )
+        )
+        == 0.58015
     )
     assert (
         tyre_psi_per_unit(
@@ -147,37 +169,58 @@ def test_tyre_pressure_scale_lookup_by_model():
                 series=None,
             )
         )
-        == 0.386
+        == 0.3989
     )
     assert (
         tyre_psi_per_unit(
             Vehicle(vin="VIN3", name="MG", model=None, series="GLOSTER")
         )
-        == 0.386
+        == 0.3989
     )
 
 
 def test_tyre_pressure_parser_accepts_scale_override():
-    # MG Gloster (issue #11): inferred raw bytes vs MG iSMART app readings
-    # FL 34.7, FR 33.5, RL 35.1, RR 35.9 psi.
+    # MG Gloster (issue #11 / #12): inferred raw bytes from 2026-12-20 08:47 IST
+    # vs MG iSMART app readings FL 34.7, FR 33.5, RL 35.1, RR 35.9 psi.
     s = parse_status(
         {
             "statusTime": 1,
             "basicVehicleStatus": {
-                "frontLeftTyrePressure": 90,
-                "frontRrightTyrePressure": 87,
-                "rearLeftTyrePressure": 91,
-                "rearRightTyrePressure": 92,
+                "frontLeftTyrePressure": 87,
+                "frontRrightTyrePressure": 84,
+                "rearLeftTyrePressure": 88,
+                "rearRightTyrePressure": 90,
                 "wheelTyreMonitorStatus": 0,
             },
         },
-        tyre_psi_per_unit=0.386,
+        tyre_psi_per_unit=0.3989,
     )
     assert s.front_left_tyre_psi == 34.7
-    assert s.front_right_tyre_psi == 33.6
+    assert s.front_right_tyre_psi == 33.5
     assert s.rear_left_tyre_psi == 35.1
-    assert s.rear_right_tyre_psi == 35.5
+    assert s.rear_right_tyre_psi == 35.9
     assert s.tyre_monitor_status == 0
+
+
+def test_tyre_pressure_parser_zs_bar_steps():
+    # Petrol Astor: raw 56/57 at 0.04 bar (0.58015 psi) per step.
+    s = parse_status(
+        {
+            "statusTime": 1,
+            "basicVehicleStatus": {
+                "frontLeftTyrePressure": 56,
+                "frontRrightTyrePressure": 57,
+                "rearLeftTyrePressure": 56,
+                "rearRightTyrePressure": 57,
+                "wheelTyreMonitorStatus": 0,
+            },
+        },
+        tyre_psi_per_unit=0.58015,
+    )
+    assert s.front_left_tyre_psi == 32.5
+    assert s.front_right_tyre_psi == 33.1
+    assert s.rear_left_tyre_psi == 32.5
+    assert s.rear_right_tyre_psi == 33.1
 
 
 def test_decode_login_response_surfaces_server_error_message():
