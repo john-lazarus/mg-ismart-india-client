@@ -425,12 +425,17 @@ class MgIndiaServerError(MgIndiaApiError):
         self.failure_type = failure_type
 
 
-def _safe_reason(value: Any, limit: int = 160) -> str | None:
-    """Vendor text made safe to show: printable, VINs, emails and long digit runs redacted, bounded."""
+def _safe_reason(
+    value: Any, limit: int = 160, secrets: tuple[Any, ...] = ()
+) -> str | None:
+    """Vendor text made safe to show: printable, VINs, emails, long digit runs and ``secrets`` redacted, bounded."""
     if isinstance(value, (bytes, bytearray)):
         value = bytes(value).decode("utf-8", "replace")
     if not isinstance(value, str):
         return None
+    # Longest first, so a trimmed password cannot leave the tail of the full one.
+    for secret in sorted((s for s in secrets if isinstance(s, str) and s), key=len, reverse=True):
+        value = value.replace(secret, "[redacted]")
     text = " ".join("".join(c if c.isprintable() else " " for c in value).split())
     text = re.sub(r"\b[A-HJ-NPR-Z0-9]{17}\b|\S+@\S+|\d{6,}", "[redacted]", text)
     return text[:limit] or None
@@ -587,6 +592,23 @@ class MgIndiaClient:
         """
         self._login_rejected = None
 
+    def _reason(self, value: Any) -> str | None:
+        """Server text for an error, also hiding this client's own credentials and session."""
+        password = self.password or ""
+        return _safe_reason(
+            value,
+            secrets=(
+                password,
+                password[:PASSWORD_MAX_LEN],
+                self.token,
+                self.uid,
+                self.phone,
+                self.device_id,
+                self.pin_hash,
+                self.vin,
+            ),
+        )
+
     def _next_event(self) -> int:
         self._event = (self._event + 1) & 0x7FFFFFFF
         return self._event
@@ -685,11 +707,16 @@ class MgIndiaClient:
             return await self.gateway_get(path, params, _session_retry=False)
         code = parsed.get("code")
         if code not in (0, None):
-            reason = _safe_reason(parsed.get("message"))
+            # Only a bounded machine code reaches str(); server text stays in the opt-in reason.
+            if not (
+                (type(code) is int and abs(code) < 2**31)
+                or (isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", code))
+            ):
+                code = None
             raise MgIndiaServerError(
-                reason or f"Gateway error code {code}",
-                code=code if isinstance(code, int) else _safe_reason(code, 32),
-                reason=reason,
+                f"Gateway error code {code}",
+                code=code,
+                reason=self._reason(parsed.get("message")),
             )
         return parsed
 
@@ -844,7 +871,7 @@ class MgIndiaClient:
                     raise MgIndiaServerError(
                         f"{label} failed: result {result}",
                         code=result,
-                        reason=_safe_reason(dispatcher.get("errorMessage")),
+                        reason=self._reason(dispatcher.get("errorMessage")),
                     )
                 frame = want(status_payload, charge)
                 if frame is not None:
@@ -1060,7 +1087,7 @@ class MgIndiaClient:
             raise MgIndiaServerError(
                 f"PIN verification failed: result {result}",
                 code=result,
-                reason=_safe_reason(dispatcher.get("errorMessage")),
+                reason=self._reason(dispatcher.get("errorMessage")),
             )
         raise MgIndiaApiError("PIN verification failed after token refresh")
 
@@ -1113,7 +1140,7 @@ class MgIndiaClient:
                     raise MgIndiaServerError(
                         f"{name} failed: status {status!r}",
                         code=status[0] if isinstance(status, (bytes, bytearray)) and len(status) == 1 else None,
-                        reason=_safe_reason(dispatcher.get("errorMessage")),
+                        reason=self._reason(dispatcher.get("errorMessage")),
                         failure_type=failure if type(failure) is int and 0 <= failure <= 255 else None,
                     )
             event_id = dispatcher.get("eventID", event_id)

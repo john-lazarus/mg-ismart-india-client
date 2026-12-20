@@ -574,10 +574,70 @@ def test_server_errors_keep_code_and_a_safe_reason(monkeypatch):
         asyncio.run(c.gateway_get("/synthetic"))
     e = err.value
     assert isinstance(e, MgIndiaApiError) and e.code == 1234
-    assert e.reason == str(e)
-    assert str(e).startswith("Vehicle [redacted] busy for [redacted] x")
+    assert str(e) == "Gateway error code 1234"
+    assert e.reason.startswith("Vehicle [redacted] busy for [redacted] x")
     assert len(e.reason) <= 160
     assert "LSJW" not in e.reason and "9876543210" not in e.reason and "\x00" not in e.reason
+
+
+def test_server_reason_hides_client_credentials_and_odd_codes(monkeypatch):
+    import asyncio
+    import json
+
+    from mg_ismart_india_client import MgIndiaClient, MgIndiaServerError
+    from mg_ismart_india_client import client as client_mod
+
+    replies = []
+
+    class Response:
+        status, headers = 200, {}
+
+        async def text(self):
+            return json.dumps(replies.pop(0))
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    class Session:
+        def get(self, *args, **kwargs):
+            return Response()
+
+    monkeypatch.setattr(client_mod, "decrypt_gateway_body", lambda text, headers: text)
+    password = "Fake-Pass-Word-1234"
+    c = MgIndiaClient(Session(), "9876543210", password)
+    c.uid, c.token = "fakeuid-abc", "fake-token-xyz"
+    replies[:] = [
+        {
+            "code": "E_BUSY",
+            "message": f"bad {password} tok fake-token-xyz uid fakeuid-abc {password[:16]}",
+        },
+        {"code": 1234, "message": "Service busy, try later"},
+        {"code": "not a code!", "message": None},
+    ]
+    with pytest.raises(MgIndiaServerError) as err:
+        asyncio.run(c.gateway_get("/synthetic"))
+    e = err.value
+    assert (e.code, str(e)) == ("E_BUSY", "Gateway error code E_BUSY")
+    assert e.reason == "bad [redacted] tok [redacted] uid [redacted] [redacted]"
+    for secret in (password, password[:16], "fake-token-xyz", "fakeuid-abc"):
+        assert secret not in e.reason and secret not in str(e)
+    with pytest.raises(MgIndiaServerError) as err:
+        asyncio.run(c.gateway_get("/synthetic"))
+    assert (err.value.code, err.value.reason, str(err.value)) == (
+        1234,
+        "Service busy, try later",
+        "Gateway error code 1234",
+    )
+    with pytest.raises(MgIndiaServerError) as err:
+        asyncio.run(c.gateway_get("/synthetic"))
+    assert (err.value.code, err.value.reason, str(err.value)) == (
+        None,
+        None,
+        "Gateway error code None",
+    )
 
 
 def test_command_rejection_keeps_failure_type(monkeypatch):
