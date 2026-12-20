@@ -257,7 +257,7 @@ def decode_pin_response(raw: str) -> dict[str, Any]:
     return dispatcher
 
 
-# EV charging status: a 63-byte app-id 511 frame, distinct from the 195-byte full
+# EV charging status: 63- and 69-byte app-id 511 frames, distinct from the 195-byte full
 # status (OTARVMVehicleStatusResp513). It decodes as OTARVMVehicleChargingStatusResp
 # (statusTime, gpsPosition, then the RvsChargingStatus charging block). org.bn encodes
 # that SET in canonical tag order with the OPTIONAL-presence bitmap in the preamble,
@@ -319,10 +319,15 @@ def _decode_charge_app(app: bytes | None) -> ChargeStatus | None:
     housekeeping draw), so callers should still gate current on
     :attr:`~mg_ismart_india_client.models.ChargeStatus.is_charging`.
     """
-    if not app or len(app) != CHARGE_STATUS_APP_LEN:
+    if not app or len(app) not in (CHARGE_STATUS_APP_LEN, 69):
         return None
     try:
         frame = codec21().decode("OTARVMVehicleChargingStatusResp", app)
+        # The ZS EV Essence also sends a 69-byte charging variant. Require an
+        # exact round-trip before accepting this additional shape.
+        if len(app) == 69:
+            if codec21().encode("OTARVMVehicleChargingStatusResp", frame) != app:
+                return None
         cs = frame["vehicleChargingStatus"]
         soc = cs.get("powerLevelPrc")
         time_level = cs.get("chargingTimeLevelPrc")
@@ -345,7 +350,12 @@ def _decode_charge_app(app: bytes | None) -> ChargeStatus | None:
             start_time=cs.get("startTime") or None,
             end_time=cs.get("endTime") or None,
             charge_time_remaining_min=(
-                None if time_level == _TIME_LEVEL_NA else time_level
+                None
+                if (
+                    time_level == _TIME_LEVEL_NA
+                    or (time_level == 0x3FF and not cs["chargingState"])
+                )
+                else time_level
             ),
             charging_pile_id=cs.get("chargingPileID") or None,
             charging_pile_supplier=cs.get("chargingPileSupplier") or None,
@@ -404,7 +414,7 @@ def decode_status_and_charge(
     """Decode one TAP frame into its dispatcher, full status, and charging status.
 
     The 195-byte full-status frame (``OTARVMVehicleStatusResp513``) and the
-    63-byte charging frame answer different requests (the status request vs. the
+    63- or 69-byte charging frame answer different requests (the status request vs. the
     :func:`encode_charge_status_request` charge request), so any one response holds
     at most one of them. This decodes whichever shape a given response carries
     without raising on the other -- a single tolerant decoder both request pollers
@@ -440,7 +450,7 @@ def decode_status_and_charge(
 
 
 def decode_charge_status(raw: str) -> ChargeStatus | None:
-    """Decode the 63-byte EV-charging status frame (app-id 511).
+    """Decode a 63- or 69-byte EV-charging status frame (app-id 511).
 
     Tolerant wrapper around :func:`decode_charge_status_response` for callers that
     only want the charging data: returns ``None`` when the frame is not the 63-byte
