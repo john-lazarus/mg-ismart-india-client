@@ -376,3 +376,45 @@ def test_capabilities_and_encoders():
     assert encode_status_request("1" * 50, "2" * 40, "3" * 17, 7)
     assert encode_control_request("1" * 50, "2" * 40, "3" * 17, 8, 6, [(1, b"\x01")])
     assert encode_pin_request("1" * 50, "2" * 40, "3" * 17, 9, "A" * 32)
+
+
+def test_is_electric_exact_trim_fallback_and_status_soc():
+    def car(model, series=None, **flags):
+        return Vehicle("v", "My Car", "MG", model, raw={"config": flags}, series=series)
+
+    assert car(" essence  PRO ").is_electric
+    assert car("Exclusive Pro", "exclusive pro").is_electric
+    assert car("Essence Pro", "EQ100").is_electric
+    assert car("Exclusive Pro", " windsor ").is_electric
+    assert car("Excite Pro", "New ZS").is_electric
+    assert car("exclusive  plus", "ZS EV").is_electric
+    assert car("ZS EV").is_electric
+    for model, series in [
+        ("Essence", None),
+        ("Exclusive", "ZS"),
+        ("Excite", "ZS"),
+        ("Executive", "ZS"),
+        ("New ZS", "New ZS"),
+        ("ZS ASTOR VTi-TECH CVT SAVVY RED", "New ZS"),
+        ("Excite Pro", None),
+        ("Excite Pro", "Hector"),
+        ("Essence Pro", "ZS"),
+        ("Essence Pro", "E230"),
+        ("Essence Pro Plus", None),
+    ]:
+        assert not car(model, series).is_electric, (model, series)
+    assert not car("Essence Pro", EV="0").is_electric
+    assert not car("Excite Pro", "ZS", BType=" 0 ").is_electric
+    assert not Vehicle("v", "Essence Pro", "MG", None).is_electric  # nickname ignored
+
+    ev = Vehicle("v", "Comet", "MG", "Comet")
+    zero = object.__new__(ChargeStatus)
+    object.__setattr__(zero, "soc", 0.0)
+
+    def snap(**status):
+        return Snapshot(ev, Capabilities(), Status(**status))
+
+    assert snap(fuel_level=64).battery_soc == 64
+    assert snap(fuel_level=0).battery_soc is None
+    assert snap().battery_soc is None
+    assert snap(charge=zero, fuel_level=64).battery_soc == 0.0

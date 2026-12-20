@@ -63,13 +63,21 @@ class Vehicle:
 
     @property
     def is_electric(self) -> bool:
-        """True if the vehicle is an EV, from its config flags or its name."""
+        """True if the vehicle is an EV, from its config flags, its name or an exact MG trim."""
         ev = _vehicle_config(self, "EV")
         btype = _vehicle_config(self, "BType")
         if any(str(v).strip() == "1" for v in (ev, btype) if v is not None):
             return True
         text = " ".join(str(v or "") for v in (self.name, self.model, self.brand, ev, btype))
-        return bool(re.search(r"\bev\b|electric|comet|windsor", text, re.I))
+        if re.search(r"\bev\b|electric|comet|windsor", text, re.I):
+            return True
+        if any(str(v).strip() == "0" for v in (ev, btype) if v is not None):
+            return False
+        # Exact trims only: MG sells bare "Essence" on both the ZS EV and the Windsor.
+        model, series = _norm(self.model), _norm(self.series)
+        if model in ("essence pro", "exclusive pro"):  # Windsor Pro
+            return series in ("", model, "windsor", "eq100")
+        return model in ("excite pro", "exclusive plus") and series in ("zs", "new zs", "zs ev")
 
 
 def _vehicle_config(vehicle: Vehicle, code: str, default: Any = None) -> Any:
@@ -84,6 +92,10 @@ def _vehicle_config(vehicle: Vehicle, code: str, default: Any = None) -> Any:
             if isinstance(item, dict) and item.get("itemCode") == code:
                 return item.get("itemValue", default)
     return default
+
+
+def _norm(value: Any) -> str:
+    return " ".join(str(value or "").split()).casefold()
 
 
 @dataclass(slots=True)
@@ -191,14 +203,15 @@ class Snapshot:
 
         Uses the charge frame's SOC when one is attached and carries it, else
         the status ``fuel_level``: for India EVs that field holds the battery
-        SOC, and shared accounts get no charge frame.
+        SOC, and shared accounts get no charge frame. A 0 there means not
+        reported, so it gives ``None``; a charge frame SOC of 0 is kept.
         """
         if not self.vehicle.is_electric:
             return None
         charge = self.status.charge
         if charge is not None and charge.soc is not None:
             return charge.soc
-        return self.status.fuel_level
+        return self.status.fuel_level or None
 
 
 @dataclass(frozen=True, slots=True)
