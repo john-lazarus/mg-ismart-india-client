@@ -80,9 +80,10 @@ CHARGE_RESULT_UNAVAILABLE = (5,)
 TYRE_PSI_PER_UNIT = 0.2
 # Per-model tyre pressure scales (psi per raw integer unit). The default 0.2 was
 # derived in #3 from a vehicle where raw 169 -> 33.8 psi, 177 -> 35.4 psi.
-# On the MG Gloster (issue #11), inferred raw bytes [87, 90, 91, 92] corresponded
-# to MG iSMART app readings [33.5, 34.7, 35.1, 35.9] psi (~0.386 psi/unit linear).
-TYRE_PSI_PER_UNIT_BY_MODEL: tuple[tuple[str, float], ...] = (("gloster", 0.386),)
+# On the MG Gloster (issue #11 / #12), fresh readings with inferred raw bytes
+# [84, 87, 88, 90] matched MG iSMART app readings [33.5, 34.7, 35.1, 35.9] psi
+# to 0.0 psi at 2.75 kPa/unit (0.0275 bar/unit ~= 0.3989 psi/unit).
+TYRE_PSI_PER_UNIT_BY_MODEL: tuple[tuple[str, float], ...] = (("gloster", 0.3989),)
 
 
 def tyre_psi_per_unit(vehicle: Vehicle | None) -> float:

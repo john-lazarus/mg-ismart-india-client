@@ -147,36 +147,36 @@ def test_tyre_pressure_scale_lookup_by_model():
                 series=None,
             )
         )
-        == 0.386
+        == 0.3989
     )
     assert (
         tyre_psi_per_unit(
             Vehicle(vin="VIN3", name="MG", model=None, series="GLOSTER")
         )
-        == 0.386
+        == 0.3989
     )
 
 
 def test_tyre_pressure_parser_accepts_scale_override():
-    # MG Gloster (issue #11): inferred raw bytes vs MG iSMART app readings
-    # FL 34.7, FR 33.5, RL 35.1, RR 35.9 psi.
+    # MG Gloster (issue #11 / #12): inferred raw bytes from 2026-12-20 08:47 IST
+    # vs MG iSMART app readings FL 34.7, FR 33.5, RL 35.1, RR 35.9 psi.
     s = parse_status(
         {
             "statusTime": 1,
             "basicVehicleStatus": {
-                "frontLeftTyrePressure": 90,
-                "frontRrightTyrePressure": 87,
-                "rearLeftTyrePressure": 91,
-                "rearRightTyrePressure": 92,
+                "frontLeftTyrePressure": 87,
+                "frontRrightTyrePressure": 84,
+                "rearLeftTyrePressure": 88,
+                "rearRightTyrePressure": 90,
                 "wheelTyreMonitorStatus": 0,
             },
         },
-        tyre_psi_per_unit=0.386,
+        tyre_psi_per_unit=0.3989,
     )
     assert s.front_left_tyre_psi == 34.7
-    assert s.front_right_tyre_psi == 33.6
+    assert s.front_right_tyre_psi == 33.5
     assert s.rear_left_tyre_psi == 35.1
-    assert s.rear_right_tyre_psi == 35.5
+    assert s.rear_right_tyre_psi == 35.9
     assert s.tyre_monitor_status == 0
 
 
