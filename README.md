@@ -96,6 +96,15 @@ ruff check src tests
 
 ## Release notes
 
+### 1.4.0
+
+- Recognise the Windsor Pro (Essence Pro, Exclusive Pro) and the ZS EV Excite Pro and Exclusive Plus trims as electric.
+- A battery percentage the car has not reported no longer shows as 0%.
+- `Status.is_moving` ignores a stale GPS speed when the car reports power and engine off.
+- `status()` keeps the vehicle reading when only the optional charging read is refused.
+- A refused login is not sent again with the same credentials. Call `reset_login_rejection()` after the user enters them again.
+- Server failures raise `MgIndiaServerError` with the MG code and a short safe reason. `Status.vehicle_alerts` lists the raw alert id and value pairs, with no meanings attached.
+
 ### 1.3.2
 
 - ZS EV and Astor tyre pressures now read in SAIC's 0.04 bar steps (they showed about a third of the real value). Gloster scale refined to 2.75 kPa per step from a fresher reading. Thanks to @ashish1607.
