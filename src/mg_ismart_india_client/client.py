@@ -786,7 +786,7 @@ class MgIndiaClient:
         return await self._post_tap_frame(body, error_label)
 
     async def _post_charge_frame(self, event_id: int, error_label: str) -> str:
-        """POST the messageID=8 charge request (the 63-byte charging frame).
+        """POST the messageID=8 charge request (the charging frame).
 
         A distinct request from the status one: the status request never elicits
         the charging frame (verified from captured traffic and live), so charging
@@ -889,7 +889,7 @@ class MgIndiaClient:
     ) -> tuple[Status | None, ChargeStatus | None]:
         """Poll for the status and/or charging frame, collecting what was asked.
 
-        The 195-byte full-status frame and the 63-byte charging frame answer
+        The 195-byte full-status frame and the charging frame answer
         different TAP requests (the messageID=1 status request vs. the messageID=8
         charge request), and the vehicle serves a single outstanding request per
         session -- so the two cannot be interleaved: a charge request sent mid-poll
@@ -983,7 +983,7 @@ class MgIndiaClient:
         return status_obj
 
     async def charge_status(self) -> ChargeStatus:
-        """EV charging status (the 63-byte app-id 511 frame).
+        """EV charging status (the app-id 511 charging frame).
 
         Polls the dedicated charge request (messageID=8; see
         :func:`~mg_ismart_india_client.tap.encode_charge_status_request`) and
