@@ -4,8 +4,8 @@ import unittest
 from mg_ismart_india_client.tap import _decode_charge_app, codec21
 
 
-def make_app(length, *, charging=False, time_level=0x3FF):
-    # These optional fields exercise the two encoded lengths. The position
+def make_app(length, *, charging=False, time_level=0x3FF, omit=()):
+    # Optional fields set the encoded length. The position
     # is deliberately a synthetic no-fix point, not a captured GPS record.
     cs = {
         "realtimePower": 400,
@@ -33,8 +33,8 @@ def make_app(length, *, charging=False, time_level=0x3FF):
     if length == 63:
         for key in ("mileageOfDay", "powerUsageOfDay", "lastChargeEndingPower"):
             del cs[key]
-    elif length != 69:
-        raise ValueError("Expected a 63- or 69-byte synthetic fixture")
+    for key in omit:
+        del cs[key]
 
     frame = {
         "statusTime": 100,
@@ -67,6 +67,16 @@ class ChargeFrameTests(unittest.TestCase):
         self.assertFalse(charge.is_charging)
         self.assertFalse(charge.is_plugged_in)
         self.assertIsNone(charge.charge_time_remaining_min)
+
+    def test_65_and_67_byte_frames_decode(self):
+        for size, omit in (
+            (67, ("mileageOfDay",)),
+            (65, ("mileageOfDay", "powerUsageOfDay")),
+        ):
+            with self.subTest(size=size):
+                charge = _decode_charge_app(make_app(size, omit=omit))
+                self.assertIsNotNone(charge)
+                self.assertAlmostEqual(charge.soc, 75.2)
 
     def test_63_byte_frame_still_decodes(self):
         charge = _decode_charge_app(make_app(63, charging=True, time_level=45))

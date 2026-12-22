@@ -96,6 +96,11 @@ ruff check src tests
 
 ## Release notes
 
+### 1.4.1
+
+- ZS EV battery and charging readings now work on cars that send a longer charging message.
+- No fake countdown when the car isn't charging. Thanks to Aman Joshi (@amanzoshee).
+
 ### 1.4.0
 
 - Recognise the Windsor Pro (Essence Pro, Exclusive Pro) and the ZS EV Excite Pro and Exclusive Plus trims as electric.

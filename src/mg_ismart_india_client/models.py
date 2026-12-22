@@ -152,7 +152,7 @@ class Status:
     charge: ChargeStatus | None = None
     """EV charging status, or ``None``.
 
-    The 63-byte charging frame answers a different TAP request than the 195-byte
+    The charging frame answers a different TAP request than the 195-byte
     full status, so it is fetched only when
     :meth:`~mg_ismart_india_client.client.MgIndiaClient.status` is asked to
     (``include_charge=True``), which polls that charge request after the status
