@@ -198,6 +198,8 @@ class Status:
     can_bus_active: bool | None = None
     last_can_activity: int | None = None
     handbrake: bool | None = None
+    """The handbrake as MG sends it. Not reliable: on parked cars the value flips on
+    and off, on both servers."""
     raw: dict[str, Any] = field(default_factory=dict)
     gps: GpsPosition | None = None
     charge: ChargeStatus | None = None
@@ -234,6 +236,8 @@ class Status:
     is_saved: bool = False
     """True when MG's server answered from its last saved reading
     (:meth:`~mg_ismart_india_client.client.MgIndiaClient.saved_status`), not the car."""
+    server: str | None = None
+    """The MG server that gave this reading, ``"new"`` or ``"old"``."""
 
     @property
     def is_moving(self) -> bool:

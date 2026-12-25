@@ -151,6 +151,7 @@ def test_comet_status_and_charging(mg):
         "current_journey_distance_raw": 0,
         "vehicle_alerts": (),
         "is_saved": False,
+        "server": "new",
     }
     basic = raw["basicVehicleStatus"]
     assert basic["lockStatus"] is True and basic["driverDoor"] is False
@@ -229,7 +230,7 @@ def test_no_value_never_reaches_a_field(mg):
     status = run(make_client(mg).status(include_charge=True))
     seen = {k: v for k, v in asdict(status).items() if k not in ("raw", "gps", "charge")}
     assert {k for k, v in seen.items() if v is not None} == {
-        "status_time", "range_km", "odometer_km", "vehicle_alerts", "is_saved",
+        "status_time", "range_km", "odometer_km", "vehicle_alerts", "is_saved", "server",
     }  # fmt: skip
     assert "-128" not in repr(status)
     assert not any(v for k, v in asdict(status.gps).items() if k != "raw")

@@ -47,6 +47,8 @@ async with aiohttp.ClientSession() as session:
 
 Calls go to MG India's newer server first. If that server is down, the car moves to the older one for 5 minutes. If it doesn't have the account or the car, the car moves for an hour. Then the newer one is tried again. A command that may have reached MG is never sent to the other server.
 
+Pass `server="new"` or `server="old"` to `MgIndiaClient` to use only that server, or to `for_vehicle()` for one car. The default is `"auto"`, as described above.
+
 Commands need the PIN hash only when the older server has to be used. Without one, that command raises `MgIndiaPinRequired` and nothing is sent. The raw 4-digit control PIN is not stored by the client.
 
 When the car or MG refuses a command, `MgIndiaCommandRefused` carries MG's own words in `reason`. `MgIndiaCommandIndeterminate` means the command was sent but its result is unknown, so check the car before sending it again.
@@ -103,6 +105,11 @@ ruff check src tests
 ```
 
 ## Release notes
+
+### 1.6.0
+
+- New `server` setting. `"auto"` (the default) uses MG India's newer server first and falls back to the older one. `"new"` and `"old"` use only that one. It can be set per car in `for_vehicle()`.
+- `Status.server` says which server a reading came from.
 
 ### 1.5.0
 
