@@ -703,7 +703,7 @@ def listed(model, series, year="2024"):
 
 @pytest.mark.parametrize("server", ["new", "old"])
 @pytest.mark.parametrize(
-    # The last charge ended at 20.0 kWh as the car counts, whatever is left now.
+    # lastChargeEndingPower is 20.0 kWh as the car counts, whatever the percentage.
     "car, soc, energy, total, expected, capacity, last",
     [
         (listed("Comet EV", "E230"), 94.0, 193, None, 16.262, None, 16.79612),
@@ -737,7 +737,7 @@ def test_battery_energy(mg, server, car, soc, energy, total, expected, capacity,
     assert mg.old_calls == ([] if server == "new" else ["login", "/vehicle/userVinList", "charge"])
 
 
-def test_energy_of_the_last_charge_does_not_follow_the_battery_level(mg):
+def test_last_charge_ending_power_is_scaled_without_the_percentage(mg):
     client = make_client(mg)
     for soc, energy in ((100.0, 206), (50.0, 103), (5.0, 10)):
         mg.new[CHARGE] = [charge_reply(soc, energy, ending=206)]
