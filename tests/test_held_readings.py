@@ -79,7 +79,7 @@ def test_battery_level_is_held(mg, server, fuel, soc):
 def test_only_the_wrong_one_is_held(mg, server):
     read = reader(mg, server)
     read({"fuelLevelPrc": 80}, {"powerLevelPrc": 800})
-    assert level(read({"fuelLevelPrc": 79}, {"powerLevelPrc": 0})) == (79, 80.0)
+    assert level(read({"fuelLevelPrc": 79}, {"powerLevelPrc": 0})) == (79, 79)
     assert level(read({"fuelLevelPrc": 0}, {"powerLevelPrc": 790})) == (79, 79.0)
 
 
@@ -91,6 +91,17 @@ def test_each_level_stands_in_for_the_other(mg, server):
     read = reader(mg, server)
     read({"fuelLevelPrc": 0}, {"powerLevelPrc": 786})
     assert read({"fuelLevelPrc": 0}, include_charge=False).fuel_level == 79
+
+
+def test_the_fresher_level_wins(mg, server):
+    read = reader(mg, server)
+    run(read.client.vehicles())
+    read({"fuelLevelPrc": 20}, {"powerLevelPrc": 200})
+    assert level(read({"fuelLevelPrc": 80}, {"powerLevelPrc": 0})) == (80, 80)
+    read({"fuelLevelPrc": 20}, {"powerLevelPrc": 200})
+    mg.now += 600
+    read({"fuelLevelPrc": 80}, include_charge=False)
+    assert level(read({"fuelLevelPrc": 0}, EMPTY)) == (80, 80)
 
 
 NOT_IDLE = [
@@ -200,6 +211,17 @@ def test_range_is_not_held_through_a_slow_drop(mg, server):
         assert ranges(status) == (kept, kept)
 
 
+@pytest.mark.parametrize("before, after", [((5, 110), (3, 69)), ((3, 69), (0, 0))])
+def test_range_drop_of_a_nearly_empty_battery_is_shown(mg, server, before, after):
+    read = reader(mg, server)
+    for percent, distance in (before, after):
+        status = read(
+            {"fuelLevelPrc": percent, "fuelRange": distance},
+            {"powerLevelPrc": percent * 10, "fuelRangeElec": distance},
+        )
+    assert ranges(status) == (after[1] / 10, after[1] / 10)
+
+
 # --- plug ----------------------------------------------------------------------------
 
 
@@ -289,7 +311,8 @@ def test_energy_of_a_zs_ev_uses_the_held_percentage(mg, server):
     car = {"vin": COMET, "modelName": "ZS EV", "series": "New ZS", "modelYear": "2024"}
     mg.new[LIST], mg.old_cars = [{"vinList": [car]}], [car]
     read = reader(mg, server)
-    for soc in (782, 0):
+    # A 0 takes the percentage of the same reply, not the older tenths.
+    for soc, percent in ((782, 78.2), (0, 78)):
         status = read({"fuelLevelPrc": 78}, {"powerLevelPrc": soc, "realtimePower": 563})
-        assert status.charge.soc == pytest.approx(78.2)
+        assert status.charge.soc == pytest.approx(percent)
         assert status.charge.battery_energy_kwh == pytest.approx(39.33, abs=0.01)

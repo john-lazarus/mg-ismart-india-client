@@ -102,6 +102,13 @@ def test_same_types_and_parameters_as_the_old_server(mg, command, kind, params):
     assert (body["rvcReqType"], sent) == (kind, params)
 
 
+def test_window_command_without_a_window_is_not_sent(mg):
+    client = make_client(mg, ASTOR, pin=False)
+    with pytest.raises(MgIndiaApiError, match="No windows"):
+        run(client.control_windows(True, ()))
+    assert mg.commands_sent == 0 and mg.old_calls == []
+
+
 @pytest.mark.parametrize("first", [[], [PENDING]])
 def test_refusal_carries_the_reason_and_is_final(mg, first):
     mg.new[CONTROL] = [*first, (8, f"Vehicle not locked {PHONE} {TOKEN}")]

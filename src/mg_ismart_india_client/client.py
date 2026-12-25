@@ -1571,8 +1571,10 @@ class MgIndiaClient:
             )
 
             def last(*names: str) -> tuple[Any, float | None]:
-                """The first of these that still counts, and the percentage with it."""
-                for name in names:
+                """The newest of these that still counts, and the percentage with it."""
+                for name in sorted(
+                    names, key=lambda n: good[n][3] if n in good else 0, reverse=True
+                ):
                     if idle and name in good:
                         value, percent, odometer, measured = good[name]
                         if (
@@ -1605,7 +1607,7 @@ class MgIndiaClient:
             if not level and (last_level is None or last_level > 5):
                 level = None  # a 0 that cannot be true
             for name, twin in (("soc", "fuel_level"), ("fuel_level", "soc")):
-                value = last(name, twin)[0]
+                value = sent.get(twin) or last(name, twin)[0]
                 if name in sent and not sent[name] and value is not None and value > 5:
                     kept[name] = value
             if placeholder and sent["soc"] == 0 and last_level is None:
@@ -1613,10 +1615,13 @@ class MgIndiaClient:
 
             for name, twin in (("range", "charge_range"), ("charge_range", "range")):
                 value, then = last(name, twin)
+                # A lower percentage lowers the range that can still be believed.
+                scale = min(1, level / then) if level and then else 1
                 if (
                     name in sent
                     and value is not None
-                    and (not sent[name] or sent[name] < 0.7 * value)
+                    and level != 0
+                    and (not sent[name] or sent[name] < 0.7 * value * scale)
                     and (
                         level is None
                         or (then is not None and round(abs(level - then), 1) <= 3)
@@ -1999,6 +2004,8 @@ class MgIndiaClient:
         )
 
     async def control_windows(self, open_windows: bool, ids: tuple[int, ...]) -> None:
+        if not ids:
+            raise MgIndiaApiError("No windows to control on this car")
         selected = set(ids)
         params = [
             (param_id, b"\x01" if param_id in selected else b"\x00")
