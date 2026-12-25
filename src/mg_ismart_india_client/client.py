@@ -40,7 +40,9 @@ from .models import (
     Snapshot,
     Status,
     Vehicle,
+    _vehicle_config,
     is_comet,
+    is_tomahawk,
     with_real_energy,
 )
 from .newserver import UseOldServer
@@ -93,6 +95,10 @@ OLD_SERVER_SECONDS = 60 * 60
 OUTAGE_SECONDS = 5 * 60
 # The Comet's AC can take a moment to show up in the status.
 COMET_CHECK_DELAY = 10.0
+# How long the last good reading of a parked car may stand in for a wrong one.
+GOOD_READING_SECONDS = 24 * 3600
+# The raw current in a placeholder charging reply, which also has no voltage.
+PLACEHOLDER_CURRENT = 12000
 VIN_CHANGED = "VIN changed before the command was sent"
 COMET_PLUGGED_IN = "The Comet can't run its AC while it's plugged in."
 COMET_NOT_STARTED = "MG accepted the command but the AC didn't start."
@@ -642,6 +648,9 @@ class MgIndiaClient:
         self._per_vin: dict[
             str, tuple[Vehicle | None, Capabilities, Status | None]
         ] = {}
+        # VIN -> field -> (value, battery percentage with it, odometer, time) of the
+        # last good reading of an electric car.
+        self._good: dict[str, dict[str, tuple[Any, float | None, float, float]]] = {}
         # (phone, password, error type, error args) of the last definitive login
         # refusal. "new" and "old" are what that server said for good. "auto" is the
         # older server's verdict after the newer one gave an unknown reason, and
@@ -993,7 +1002,7 @@ class MgIndiaClient:
         if self.vin != car.vin:
             raise MgIndiaApiError("VIN changed during polling")
         status.server = "new"
-        return status
+        return self._keep_good(status, car)
 
     async def _new_charge(self, car: Vehicle) -> ChargeStatus:
         unavailable = "Charging status was not available after polling"
@@ -1004,7 +1013,7 @@ class MgIndiaClient:
                 CHARGE_ATTEMPTS * STATUS_DELAY,
                 unavailable,
             )
-            return with_real_energy(newserver.old_charge(data), car)
+            return newserver.old_charge(data)
         except (MgIndiaVehicleUnreachable, KeyError, TypeError) as err:
             raise ChargingStatusUnavailable(unavailable) from err
 
@@ -1255,8 +1264,14 @@ class MgIndiaClient:
 
     async def refresh_capabilities(self) -> Capabilities:
         if await self._on_new_server():
-            # It has none of the pages below.
-            self.capabilities = discover_capabilities([])
+            # It has none of the pages below. The flags in its vehicle list are
+            # confirmed for the Tomahawk only.
+            car = self._new_cars[self.vin]
+            codes = ("S61", "S35", "BOOT", "WINDOW", "HeatedSeat", "T11")
+            flags = {code: _vehicle_config(car, code) for code in codes}
+            self.capabilities = discover_capabilities(
+                [{"configuration": flags}] if is_tomahawk(car) else []
+            )
             return self.capabilities
         if not self.vin:
             await self.vehicles()
@@ -1469,8 +1484,8 @@ class MgIndiaClient:
                 # Status is already decoded; a server refusal of the optional charge read must not discard it.
                 if status_obj is None:
                     raise
-            if charge_obj is not None:
-                charge_obj = with_real_energy(charge_obj, self._car())
+        if self.vin != operation_vin:
+            raise MgIndiaApiError("VIN changed during polling")
         return status_obj, charge_obj
 
     def _car(self) -> Vehicle | None:
@@ -1513,6 +1528,10 @@ class MgIndiaClient:
         server disables), not an error. Use :meth:`charge_status` when a missing
         charging frame should raise instead.
 
+        A parked electric car now and then sends a battery level of 0, a range that
+        is far too low, or a plug that is not there. The last good value of that car
+        then stays, for up to 24 hours. ``raw`` keeps what the car sent.
+
         :param include_charge: also poll for and attach the charging frame.
         :returns: the vehicle status, with :attr:`~..models.Status.charge` set
             when a charging frame was seen.
@@ -1532,8 +1551,106 @@ class MgIndiaClient:
             raise MgIndiaVehicleUnreachable("Vehicle status was not ready after polling")
         if charge_obj is not None:
             status_obj = replace(status_obj, charge=charge_obj)
-        self.last_status = status_obj
-        return status_obj
+        self.last_status = self._keep_good(status_obj, self._car())
+        return self.last_status
+
+    def _keep_good(self, status: Status, car: Vehicle | None) -> Status:
+        """``status`` with its wrong values replaced and its battery energy corrected.
+
+        A parked electric car now and then sends placeholders for the battery level,
+        the range and the plug. The last good value then stays, for up to a day.
+        """
+        charge = status.charge
+        if car is not None and car.is_electric:
+            good = self._good.setdefault(car.vin, {})
+            now = time.time()
+            idle = not (
+                status.power_mode_raw
+                or status.engine_status_raw
+                or (charge is not None and charge.is_charging)
+            )
+
+            def last(*names: str) -> tuple[Any, float | None]:
+                """The first of these that still counts, and the percentage with it."""
+                for name in names:
+                    if idle and name in good:
+                        value, percent, odometer, measured = good[name]
+                        if (
+                            odometer == status.odometer_km
+                            and now - measured <= GOOD_READING_SECONDS
+                        ):
+                            return value, percent
+                return None, None
+
+            sent: dict[str, Any] = {
+                "fuel_level": status.fuel_level,
+                "range": status.range_km,
+            }
+            placeholder = False
+            if charge is not None:
+                sent["soc"] = charge.soc
+                sent["charge_range"] = charge.range_km
+                sent["plugged_in"] = charge.is_plugged_in
+                placeholder = (
+                    not charge.charging_voltage
+                    and charge._raw.get("chargingCurrent") == PLACEHOLDER_CURRENT
+                )
+            kept: dict[str, Any] = {}
+
+            last_level = last("soc", "fuel_level")[0]
+            level = max(
+                (v for v in (sent.get("soc"), status.fuel_level) if v is not None),
+                default=None,
+            )
+            if not level and (last_level is None or last_level > 5):
+                level = None  # a 0 that cannot be true
+            for name, twin in (("soc", "fuel_level"), ("fuel_level", "soc")):
+                value = last(name, twin)[0]
+                if name in sent and not sent[name] and value is not None and value > 5:
+                    kept[name] = value
+            if placeholder and sent["soc"] == 0 and last_level is None:
+                kept["soc"] = None
+
+            for name, twin in (("range", "charge_range"), ("charge_range", "range")):
+                value, then = last(name, twin)
+                if (
+                    name in sent
+                    and value is not None
+                    and (not sent[name] or sent[name] < 0.7 * value)
+                    and (
+                        level is None
+                        or (then is not None and round(abs(level - then), 1) <= 3)
+                    )
+                ):
+                    kept[name] = value
+
+            if placeholder and sent["plugged_in"]:
+                kept["plugged_in"] = last("plugged_in")[0] is not False
+
+            if status.odometer_km is not None:
+                measured = min(status.status_time or 0, now)
+                then = last_level if level is None else level
+                for name, value in sent.items():
+                    if name not in kept and (value or name == "plugged_in"):
+                        good[name] = (value, then, status.odometer_km, measured)
+
+            if "fuel_level" in kept:  # may come from the charging reply's tenths
+                kept["fuel_level"] = round(kept["fuel_level"])
+            sent.update(kept)
+            status = replace(
+                status, fuel_level=sent["fuel_level"], range_km=sent["range"]
+            )
+            if charge is not None:
+                charge = replace(
+                    charge,
+                    soc=sent["soc"],
+                    range_km=sent["charge_range"],
+                    is_plugged_in=sent["plugged_in"],
+                )
+        if charge is not None:
+            # After the level, which a ZS EV needs for it.
+            status = replace(status, charge=with_real_energy(charge, car))
+        return status
 
     async def saved_status(self) -> Status:
         """The last reading MG's newer server saved, without waking the car.
@@ -1598,7 +1715,8 @@ class MgIndiaClient:
         """
         if await self._on_new_server():
             try:
-                return await self._new_charge(self._new_cars[self.vin])
+                car = self._new_cars[self.vin]
+                return with_real_energy(await self._new_charge(car), car)
             except UseOldServer as err:
                 self._use_old_server(err)
         _, charge_obj = await self._poll_status_and_charge(
@@ -1608,7 +1726,7 @@ class MgIndiaClient:
             raise ChargingStatusUnavailable(
                 "Charging status was not available after polling"
             )
-        return charge_obj
+        return with_real_energy(charge_obj, self._car())
 
     async def snapshot(self) -> Snapshot:
         if not self.vehicle or self.vehicle.vin != self.vin:

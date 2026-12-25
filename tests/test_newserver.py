@@ -622,6 +622,28 @@ def test_capabilities_make_no_page_calls_on_the_new_server(mg):
     assert mg.old_calls.count("/vehicle/feature/list") == 1 and len(mg.old_calls) == 5
 
 
+@pytest.mark.parametrize("engine", ["0", "1", None])
+@pytest.mark.parametrize("names", [{}, {"model": "HECTOR"}, {"series": "Hector"}])
+def test_tomahawk_controls_come_from_its_list_entry(mg, engine, names):
+    mg.new[LIST] = [{"vinList": [tomahawk(engine, **names)]}]
+    assert asdict(run(make_client(mg).refresh_capabilities())) == {
+        "climate": True, "door_lock": True, "find_my_car": True, "tailgate": True,
+        "sunroof": True, "heated_seats": False, "window_param_ids": (9, 10, 11, 12),
+    }  # fmt: skip
+    assert {call[0] for call in mg.calls} == {LOGIN, LIST} and mg.old_calls == []
+
+
+@pytest.mark.parametrize("vin", [COMET, ASTOR])
+def test_other_cars_gain_no_controls_from_their_list_entry(mg, vin):
+    flags = {
+        item["itemCode"]: item["itemValue"]
+        for car in REPLIES["vehicle_list"]["vinList"] if car["vin"] == vin
+        for item in car["vehicleModelConfiguration"]
+    }  # fmt: skip
+    assert (flags["S61"], flags["WINDOW"], flags["BOOT"]) == (("1", "1000", "0") if vin == COMET else ("1", "0000", "1"))
+    assert not any(asdict(run(make_client(mg, vin).refresh_capabilities())).values())
+
+
 def test_snapshot(mg):
     mg.new[STATUS] = [recorded("comet_live_status")]
     snapshot = run(make_client(mg).snapshot())
@@ -677,6 +699,7 @@ def test_charging_range_is_the_range_of_the_status(mg, plugged_in, sent):
     status = run(client.status(include_charge=True))
     assert status.range_km == status.charge.range_km == 200.0
     # A status without a range leaves the charging reply's own.
+    client = make_client(mg)
     mg.new[STATUS] = [recorded("comet_live_status", fuelRange=-128)]
     mg.new[CHARGE] = [charging]
     status = run(client.status(include_charge=True))
@@ -708,6 +731,7 @@ def tomahawk(engine="0", model="TOMAHAWK", series="F520SR MY26"):
     flags = {
         "EV": "0", "BType": "0", "ENGINE": engine, "ENERGY": "1", "BATTERY": "1", "S35": "1",
         "S61": "1", "T11": "1", "BOOT": "1", "WINDOW": "1111", "DOOR": "1111", "J17": "1",
+        "HeatedSeat": "0",
     }  # fmt: skip
     return {
         "vin": COMET, "brandName": "MG", "modelName": model, "series": series, "modelYear": 2026,
@@ -750,15 +774,17 @@ def test_other_hectors_are_not_electric(mg, car):
 
 @pytest.mark.parametrize("server", ["new", "old"])
 @pytest.mark.parametrize(
-    # lastChargeEndingPower is 20.0 kWh as the car counts, whatever the percentage.
+    # lastChargeEndingPower is 20.0 kWh and the energy used 0.6 kWh as the car counts.
     "car, soc, energy, total, expected, capacity, last",
     [
-        (listed("Comet EV", "E230"), 94.0, 193, None, 16.262, None, 16.79612),
-        (listed("Comet EV", "E230"), 97.0, 199, None, 16.781, None, 16.79612),
+        (listed("Comet EV", "E230"), 94.0, 193, None, 16.20825, None, 16.79612),
+        (listed("Comet EV", "E230"), 97.0, 199, None, 16.71214, None, 16.79612),
         (listed("Comet EV", "E230"), 100.0, 206, 206, 17.3, 17.3, 16.79612),
-        (listed("ZS EV", "New ZS"), 75.2, 541, 720, 37.8256, 50.3, 13.97222),
-        (listed("Excite Pro", "New ZS"), 86.6, 623, 720, 43.5598, 50.3, 13.97222),
-        (listed("ZS EV", "ZS EV", "2021"), 75.2, 541, 720, 33.464, 44.5, 12.36111),
+        (listed("Comet EV", "E230"), 100.0, 200, None, 16.79612, None, 16.79612),
+        (listed("ZS EV", "New ZS"), 78.2, 563, 720, 39.33181, 50.3, 13.97222),
+        (listed("ZS EV", "New ZS"), 75.2, 541, 720, 37.79486, 50.3, 13.97222),
+        (listed("Excite Pro", "New ZS"), 86.6, 623, 720, 43.52347, 50.3, 13.97222),
+        (listed("ZS EV", "ZS EV", "2021"), 75.2, 541, 720, 33.43681, 44.5, 12.36111),
         # a car that does measure keeps its own values
         (listed("ZS EV", "New ZS", "2025"), 75.2, 400, 503, 40.0, 50.3, 20.0),
         (tomahawk(), 100.0, 691, 720, 69.1, 72.0, 20.0),
@@ -769,17 +795,21 @@ def test_battery_energy(mg, server, car, soc, energy, total, expected, capacity,
     client = make_client(mg)
     if server == "new":
         mg.new[LIST] = [{"vinList": [car]}]
-        mg.new[CHARGE] = [charge_reply(soc, energy, total, ending=200)]
+        reply = charge_reply(soc, energy, total, ending=200)
+        reply["chargingStatus"]["powerUsageSinceLastCharge"] = 6
+        mg.new[CHARGE] = [reply]
     else:
         mg.new[LIST], mg.old_cars = [(6, "x")], [car]
         mg.old_charge = {
             "powerLevelPrc": round(soc * 10), "realtimePower": energy, "lastChargeEndingPower": 200,
+            "powerUsageSinceLastCharge": 6,
             **({} if total is None else {"totalBatteryCapacity": total}),
         }  # fmt: skip
     run(client.vehicles())
     charge = run(client.charge_status())
     assert charge.battery_energy_kwh == pytest.approx(expected)
     assert charge.last_charge_ending_power_kwh == pytest.approx(last)
+    assert charge.power_usage_since_last_charge_kwh == pytest.approx(0.6 * last / 20)
     assert charge.total_battery_capacity_kwh == (None if capacity is None else pytest.approx(capacity))
     assert mg.old_calls == ([] if server == "new" else ["login", "/vehicle/userVinList", "charge"])
 
@@ -815,38 +845,38 @@ def test_charge_duration_stops_when_the_charge_ends(state, start, end, duration,
     assert charge.charge_time_elapsed_s == expected
 
 
-def test_last_charge_ending_power_is_scaled_without_the_percentage(mg):
+def test_comet_energy_is_scaled_whatever_the_percentage(mg):
     client = make_client(mg)
-    for soc, energy in ((100.0, 206), (50.0, 103), (5.0, 10)):
+    for soc, energy in ((100.0, 206), (100.0, 200), (50.0, 103), (50.0, 87), (0.0, 200)):
         mg.new[CHARGE] = [charge_reply(soc, energy, ending=206)]
         charge = run(client.charge_status())
-        assert charge.battery_energy_kwh == pytest.approx(17.3 * soc / 100)
+        assert charge.battery_energy_kwh == pytest.approx(energy * 1.73 / 20.6)
         assert charge.last_charge_ending_power_kwh == pytest.approx(17.3)
-    mg.new[CHARGE] = [charge_reply(50.0, 87, ending=206)]  # not the fixed calculation
-    charge = run(client.charge_status())
-    assert charge.last_charge_ending_power_kwh == pytest.approx(20.6)
 
 
 @pytest.mark.parametrize("car, fixed, pack", [(listed("Comet EV", "E230"), 206, 17.3), (listed("ZS EV", "New ZS"), 720, 50.3)])
-def test_cut_off_energy_is_recognised_at_every_battery_level(mg, car, fixed, pack):
+def test_cut_off_energy_is_scaled_at_every_battery_level(mg, car, fixed, pack):
     client = make_client(mg)
     mg.new[LIST] = [{"vinList": [car]}]
     for tenths in range(1, 1001):
         mg.new[LOGIN] = [{"access_token": TOKEN}]
         mg.new[CHARGE] = [charge_reply(tenths / 10, fixed * tenths // 1000)]
-        assert run(client.charge_status()).battery_energy_kwh == pytest.approx(pack * tenths / 1000)
-    # 0.1 kWh is all the cutting explains.
-    mg.new[CHARGE] = [charge_reply(10.0, fixed // 10 - 3)]
-    assert run(client.charge_status()).battery_energy_kwh == pytest.approx((fixed // 10 - 3) / 10)
+        # The car cuts its own number to 0.1 kWh.
+        assert run(client.charge_status()).battery_energy_kwh == pytest.approx(pack * tenths / 1000, abs=0.1)
 
 
 def test_battery_energy_edges(mg):
     mg.new[CHARGE] = [charge_reply(100.0, 206)]
     charge = run(make_client(mg).charge_status())
     comet = Vehicle("v", "E230", series="E230")
-    for changes in ({"soc": None}, {"soc": 0.0}, {"battery_energy_kwh": 20.0}, {"battery_energy_kwh": 21.1}):
-        reading = replace(charge, **{"battery_energy_kwh": 20.6, **changes})
-        assert with_real_energy(reading, comet) is reading
+    bare = replace(charge, soc=None, battery_energy_kwh=20.6, last_charge_ending_power_kwh=None, power_usage_since_last_charge_kwh=None)
+    scaled = with_real_energy(bare, comet)
+    assert scaled.battery_energy_kwh == pytest.approx(17.3)
+    assert scaled.last_charge_ending_power_kwh is scaled.power_usage_since_last_charge_kwh is None
+    zs = Vehicle("v", "ZS EV", model="ZS EV", series="New ZS")
+    for soc in (None, 0.0):  # nothing to compare the energy with
+        reading = replace(charge, soc=soc)
+        assert with_real_energy(reading, zs) is reading
     assert with_real_energy(charge, None) is charge
     astor = Vehicle("v", "New ZS", model="ASTOR", series="New ZS")
     assert with_real_energy(replace(charge, battery_energy_kwh=72.0), astor).battery_energy_kwh == 72.0

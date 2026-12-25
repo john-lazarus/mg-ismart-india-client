@@ -72,10 +72,7 @@ class Vehicle:
         if re.search(r"\bev\b|electric|comet|windsor", text, re.I):
             return True
         # MG's list marks the all-electric Tomahawk EV 0; ENGINE 0 tells it from the hybrid.
-        if (
-            re.search(r"\btomahawk\b", f"{self.model} {self.series}", re.I)
-            or _norm(self.series).startswith("f520sr")
-        ) and str(_vehicle_config(self, "ENGINE")).strip() == "0":
+        if is_tomahawk(self) and str(_vehicle_config(self, "ENGINE")).strip() == "0":
             return True
         if any(str(v).strip() == "0" for v in (ev, btype) if v is not None):
             return False
@@ -94,6 +91,13 @@ def is_comet(vehicle: Vehicle | None) -> bool:
     )
 
 
+def is_tomahawk(vehicle: Vehicle) -> bool:
+    """True for the Hector Tomahawk, by its series code or its name."""
+    return _norm(vehicle.series).startswith("f520sr") or bool(
+        re.search(r"\btomahawk\b", f"{vehicle.model} {vehicle.series}", re.I)
+    )
+
+
 def _fixed_battery(vehicle: Vehicle) -> tuple[float, float] | None:
     """(kWh the car always calculates with, real pack kWh) for models that do not
     measure their battery energy, else ``None``."""
@@ -108,32 +112,30 @@ def _fixed_battery(vehicle: Vehicle) -> tuple[float, float] | None:
 
 
 def with_real_energy(charge: ChargeStatus, vehicle: Vehicle | None) -> ChargeStatus:
-    """Replace the made-up battery energy of a Comet or ZS EV with percent x real pack.
+    """Scale the battery energy of a Comet or ZS EV to its real pack size.
 
-    Both report percent x a fixed number instead of a measurement. Only values that
-    match that fixed number are replaced. The car cuts the energy to 0.1 kWh, so that
-    much is allowed too where it is more than 2%.
+    Both count with a pack that is too big. The Comet always does. A ZS EV may also
+    measure, so it is scaled only when its energy fits the too big pack better.
     """
     battery = _fixed_battery(vehicle) if vehicle is not None else None
-    if battery is None or not charge.soc:
+    if battery is None:
         return charge
     fixed, pack = battery
-
-    def matches(kwh: float, expected: float) -> bool:
-        return abs(kwh - expected) <= max(expected * 0.02, 0.1) + 1e-9
-
-    share = charge.soc / 100
-    if not matches(charge.battery_energy_kwh, fixed * share):
-        return charge
+    if not is_comet(vehicle):
+        share = (charge.soc or 0) / 100
+        energy = charge.battery_energy_kwh
+        if abs(energy - fixed * share) >= abs(energy - pack * share):
+            return charge
     total = charge.total_battery_capacity_kwh
     ending = charge.last_charge_ending_power_kwh
+    used = charge.power_usage_since_last_charge_kwh
     return replace(
         charge,
-        battery_energy_kwh=pack * share,
-        # Scaled on its own, so it does not depend on the percentage.
+        battery_energy_kwh=charge.battery_energy_kwh * pack / fixed,
         last_charge_ending_power_kwh=None if ending is None else ending * pack / fixed,
+        power_usage_since_last_charge_kwh=None if used is None else used * pack / fixed,
         total_battery_capacity_kwh=(
-            pack if total is not None and matches(total, fixed) else total
+            pack if total is not None and abs(total - fixed) <= fixed * 0.02 else total
         ),
     )
 
@@ -329,9 +331,9 @@ class ChargeStatus:
     recovers the vehicle's usable pack size — useful because the frame reports
     no capacity of its own (see :attr:`total_battery_capacity_kwh`).
 
-    The Comet and the ZS EV do not measure it. For them the client returns
-    :attr:`soc` times the real pack size (Comet 17.3 kWh; ZS EV 50.3 kWh, or 44.5
-    up to model year 2021)."""
+    The Comet and most ZS EVs count with a pack that is too big. For them the client
+    scales it to the real pack size (Comet 17.3 kWh; ZS EV 50.3 kWh, or 44.5 up to
+    model year 2021)."""
     working_voltage: float | None
     """Pack voltage, volts. From the older server it has a coarser (2.5 V)
     resolution than :attr:`charging_voltage` and mirrors it in every captured frame."""
@@ -369,7 +371,8 @@ class ChargeStatus:
     at full."""
     power_usage_since_last_charge_kwh: float | None
     """Energy drawn out of the pack since the last charge completed,
-    kilowatt-hours; resets to 0 when a charge completes."""
+    kilowatt-hours; resets to 0 when a charge completes. Scaled like
+    :attr:`battery_energy_kwh`."""
     mileage_of_day_raw: int | None
     """Distance travelled today, in **raw protocol units** (scale unconfirmed)."""
     power_usage_of_day_raw: int | None

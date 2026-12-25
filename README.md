@@ -106,6 +106,12 @@ ruff check src tests
 
 ## Release notes
 
+### 1.6.2b2 (beta)
+
+- Keeps the last good battery level and range when a parked car sends a wrong one.
+- Battery energy on the Comet stays on its real pack size after the car has used some.
+- Windows, sunroof and tailgate are reported as available on the Hector Tomahawk.
+
 ### 1.6.2b1 (beta)
 
 - The Hector Tomahawk EV now counts as electric, so it gets battery and charging data. MG's vehicle list doesn't mark it as an EV.

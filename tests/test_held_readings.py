@@ -1,0 +1,295 @@
+"""What ``status()`` does with the wrong values a parked electric car sends."""
+
+import asyncio
+
+import pytest
+from fake_mg import ASTOR, CHARGE, COMET, LIST, STATUS, FakeMg, make_client
+
+run = asyncio.run
+DAY = 24 * 3600
+GOOD_CHARGE = {
+    "chargingVoltage": 488, "chargingCurrent": 20000, "chargingState": 0,
+    "chargingGunState": 0, "powerLevelPrc": 1000, "fuelRangeElec": 2000,
+}  # fmt: skip
+GOOD_STATUS = {"fuelLevelPrc": 100, "fuelRange": 2000, "mileage": 50439}
+PLACEHOLDER = {"chargingVoltage": 0, "chargingCurrent": 12000, "fuelRangeElec": 850}
+EMPTY = {**PLACEHOLDER, "powerLevelPrc": 0}  # a placeholder without a battery level
+LOW = {"fuelRange": 850}
+
+
+@pytest.fixture
+def mg(monkeypatch):
+    return FakeMg(monkeypatch)
+
+
+@pytest.fixture(params=["new", "old"])
+def server(request):
+    return request.param
+
+
+def script(mg, server, basic, charge):
+    """Make the car answer with a good reading and these changes."""
+    basic, charge = {**GOOD_STATUS, **basic}, {**GOOD_CHARGE, **charge}
+    if server == "new":
+        mg.new[STATUS] = [mg.fresh("comet_live_status", **basic)]
+        mg.new[CHARGE] = [mg.fresh("comet_charging_status", **charge)]
+    else:
+        charge["fuelRange"] = charge.pop("fuelRangeElec")
+        for key in ("chargingState", "chargingGunState"):
+            charge[key] = bool(charge[key])
+        mg.old_state, mg.old_charge = basic, charge
+
+
+def reader(mg, server, vin=COMET):
+    client = make_client(mg, vin, server=server)
+
+    def read(basic=None, charge=None, include_charge=True):
+        script(mg, client.server, basic or {}, charge or {})
+        status = run(client.status(include_charge=include_charge))
+        assert client.last_status is status and status.server == client.server
+        return status
+
+    read.client = client
+    return read
+
+
+def level(status):
+    return status.fuel_level, status.charge.soc
+
+
+def ranges(status):
+    return status.range_km, status.charge.range_km
+
+
+# --- battery level -------------------------------------------------------------------
+
+
+# 255 and 2000 are out of range, so there is no percentage at all.
+@pytest.mark.parametrize("fuel, soc", [(0, 0), (255, 2000), (0, 2000), (255, 0)])
+def test_battery_level_is_held(mg, server, fuel, soc):
+    read = reader(mg, server)
+    assert level(read({"fuelLevelPrc": 78}, {"powerLevelPrc": 782})) == (78, pytest.approx(78.2))
+    status = read({"fuelLevelPrc": fuel}, {"powerLevelPrc": soc})
+    assert level(status) == (78, pytest.approx(78.2))
+    # What the car sent is still there.
+    assert status.raw["basicVehicleStatus"]["fuelLevelPrc"] == fuel
+    assert status.charge._raw["powerLevelPrc"] == soc
+
+
+def test_only_the_wrong_one_is_held(mg, server):
+    read = reader(mg, server)
+    read({"fuelLevelPrc": 80}, {"powerLevelPrc": 800})
+    assert level(read({"fuelLevelPrc": 79}, {"powerLevelPrc": 0})) == (79, 80.0)
+    assert level(read({"fuelLevelPrc": 0}, {"powerLevelPrc": 790})) == (79, 79.0)
+
+
+def test_each_level_stands_in_for_the_other(mg, server):
+    read = reader(mg, server)
+    run(read.client.vehicles())  # a status alone does not look up the model on the older server
+    assert read({"fuelLevelPrc": 64}, include_charge=False).charge is None
+    assert level(read({"fuelLevelPrc": 0}, EMPTY)) == (64, 64.0)
+    read = reader(mg, server)
+    read({"fuelLevelPrc": 0}, {"powerLevelPrc": 786})
+    assert read({"fuelLevelPrc": 0}, include_charge=False).fuel_level == 79
+
+
+NOT_IDLE = [
+    ({"mileage": 50440}, {}),
+    ({"powerMode": 2}, {}),
+    ({"engineStatus": 1}, {}),
+    ({}, {"chargingState": 1, "chargingGunState": 1}),
+]
+
+
+@pytest.mark.parametrize("basic, charge", NOT_IDLE)
+def test_nothing_is_held_when_driven_on_or_charging(mg, server, basic, charge):
+    read = reader(mg, server)
+    read()
+    status = read({"fuelLevelPrc": 0, **LOW, **basic}, {"powerLevelPrc": 0, "fuelRangeElec": 850, **charge})
+    assert level(status) == (0, 0.0) and ranges(status) == (85.0, 85.0)
+    assert ranges(read({**LOW, **basic}, {"fuelRangeElec": 850, **charge})) == (85.0, 85.0)
+    assert status.charge.is_plugged_in == bool(charge)
+
+
+@pytest.mark.parametrize("last, held", [(6, True), (5, False), (2, False)])
+def test_a_nearly_empty_battery_may_be_empty(mg, server, last, held):
+    read = reader(mg, server)
+    read({"fuelLevelPrc": last}, {"powerLevelPrc": last * 10})
+    assert level(read({"fuelLevelPrc": 0}, EMPTY)) == ((last, last) if held else (0, 0))
+
+
+@pytest.mark.parametrize("wait, held", [(DAY - 60, True), (DAY + 60, False)])
+def test_good_values_last_a_day(mg, server, wait, held):
+    read = reader(mg, server)
+    read()
+    mg.now += wait / 2
+    # Held in between, which does not make it last longer.
+    assert level(read({"fuelLevelPrc": 0, **LOW}, EMPTY)) == (100, 100.0)
+    mg.now += wait / 2
+    status = read({"fuelLevelPrc": 0, **LOW}, {**EMPTY, "chargingCurrent": 20000, "chargingGunState": 1})
+    assert level(status) == ((100, 100.0) if held else (0, 0.0))
+    assert ranges(status) == ((200.0, 200.0) if held else (85.0, 85.0))
+
+
+def test_three_wrong_replies_and_then_a_good_one(mg, server):
+    read = reader(mg, server)
+    read({"fuelLevelPrc": 90, "fuelRange": 1800}, {"powerLevelPrc": 903, "fuelRangeElec": 1800})
+    for _ in range(3):
+        status = read({"fuelLevelPrc": 0, **LOW}, EMPTY)
+        assert level(status) == (90, pytest.approx(90.3)) and ranges(status) == (180.0, 180.0)
+        mg.now += 600
+    status = read({"fuelLevelPrc": 88, "fuelRange": 1760}, {"powerLevelPrc": 880, "fuelRangeElec": 1760})
+    assert level(status) == (88, 88.0) and ranges(status) == (176.0, 176.0)
+    status = read({"fuelLevelPrc": 0, **LOW}, EMPTY)
+    assert level(status) == (88, 88.0) and ranges(status) == (176.0, 176.0)
+
+
+def test_first_reading_is_a_placeholder(mg, server):
+    status = reader(mg, server)({"fuelLevelPrc": 0, **LOW}, {**EMPTY, "chargingGunState": 1})
+    assert level(status) == (0, None) and ranges(status) == (85.0, 85.0)
+    assert status.charge.is_plugged_in is True
+    # A 0 is only taken for a placeholder with both of its marks.
+    for charge in ({"chargingVoltage": 488}, {"chargingCurrent": 20000}):
+        assert level(reader(mg, server)({"fuelLevelPrc": 0}, {**EMPTY, **charge})) == (0, 0.0)
+    assert level(reader(mg, server)({}, PLACEHOLDER)) == (100, 100.0)
+
+
+# --- range ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("good, wrong", [(2000, 850), (540, 220), (480, 200), (2000, 0), (2000, 1390)])
+def test_range_is_held(mg, server, good, wrong):
+    read = reader(mg, server)
+    read({"fuelRange": good}, {"fuelRangeElec": good})
+    status = read({"fuelRange": wrong}, {**PLACEHOLDER, "fuelRangeElec": wrong})
+    assert ranges(status) == (good / 10, good / 10) and level(status) == (100, 100.0)
+
+
+def test_missing_range_is_held(mg):
+    read = reader(mg, "new")
+    read()
+    assert ranges(read({"fuelRange": -128}, {"fuelRangeElec": -128})) == (200.0, 200.0)
+    assert ranges(read({"fuelRange": -128}, PLACEHOLDER)) == (200.0, 200.0)
+
+
+def test_right_status_next_to_a_placeholder_charging_reply(mg, server):
+    read = reader(mg, server)
+    read()
+    assert ranges(read({}, PLACEHOLDER)) == (200.0, 200.0)
+
+
+def test_range_of_70_percent_is_believed(mg, server):
+    read = reader(mg, server)
+    read()
+    assert ranges(read({"fuelRange": 1400}, {"fuelRangeElec": 1400})) == (140.0, 140.0)
+
+
+@pytest.mark.parametrize("now, held", [(970, True), (969, False), (500, False), (0, True)])
+def test_range_follows_a_real_drop_of_the_percentage(mg, server, now, held):
+    read = reader(mg, server)
+    read()
+    status = read({"fuelLevelPrc": now // 10, **LOW}, {"powerLevelPrc": now, "fuelRangeElec": 850})
+    assert ranges(status) == ((200.0, 200.0) if held else (85.0, 85.0))
+
+
+def test_range_is_not_held_through_a_slow_drop(mg, server):
+    read = reader(mg, server)
+    read()
+    for now, kept in ((980, 200.0), (960, 85.0)):
+        status = read({"fuelLevelPrc": now // 10, **LOW}, {"powerLevelPrc": now, "fuelRangeElec": 850})
+        assert ranges(status) == (kept, kept)
+
+
+# --- plug ----------------------------------------------------------------------------
+
+
+def test_plug_of_a_placeholder_reply_is_not_believed(mg, server):
+    read = reader(mg, server)
+    plugged = {**PLACEHOLDER, "chargingGunState": 1}
+    assert read().charge.is_plugged_in is False
+    for _ in range(3):
+        assert read({}, plugged).charge.is_plugged_in is False
+    # A reply without the two marks is believed, and so is one that says unplugged.
+    assert read({}, {"chargingGunState": 1}).charge.is_plugged_in is True
+    assert read({}, plugged).charge.is_plugged_in is True
+    assert read({}, PLACEHOLDER).charge.is_plugged_in is False
+    assert read({}, plugged).charge.is_plugged_in is False
+    assert read({"mileage": 50440}, plugged).charge.is_plugged_in is True
+
+
+def test_comet_ac_check_uses_the_reply_as_sent(mg, server):
+    read = reader(mg, server)
+    read()
+    script(mg, server, {}, {**EMPTY, "chargingGunState": 1})
+    charge = run(read.client.charge_status())
+    assert (charge.is_plugged_in, charge.soc) == (True, 0.0)
+    # And it is not remembered either.
+    assert read({}, {**PLACEHOLDER, "chargingGunState": 1}).charge.is_plugged_in is False
+
+
+# --- cars and servers ------------------------------------------------------------------
+
+
+def test_everything_else_stays_as_sent(mg, server):
+    read = reader(mg, server)
+    read()
+    status = read({"fuelLevelPrc": 0, "lockStatus": server == "new", "batteryVoltage": 119}, {**EMPTY, "realtimePower": 200})
+    assert (status.locked, status.aux_battery_voltage) == (server == "new", 11.9)
+    assert status.charge.battery_energy_kwh == pytest.approx(16.79612)
+    assert status.status_time == int(status.status_time) > 0
+
+
+def test_a_petrol_car_is_left_alone(mg, server):
+    read = reader(mg, server, ASTOR)
+    read()
+    status = read({"fuelLevelPrc": 0, **LOW}, {**EMPTY, "chargingGunState": 1})
+    assert level(status) == (0, 0.0) and ranges(status) == (85.0, 85.0)
+    assert status.charge.is_plugged_in is True
+
+
+def test_a_good_reading_counts_on_the_other_server(mg):
+    for first, second in (("new", "old"), ("old", "new")):
+        read = reader(mg, first)
+        read()
+        read.client.server = second
+        status = read({"fuelLevelPrc": 0, **LOW}, EMPTY)
+        assert level(status) == (100, 100.0) and ranges(status) == (200.0, 200.0)
+
+
+def test_two_cars_on_one_client(mg, server):
+    other = "MZ7TEST0000000003"
+    cars = [
+        {"vin": vin, "brandName": "MG", "modelName": "Windsor EV", "series": "EQ100"}
+        for vin in (COMET, other)
+    ]
+    mg.new[LIST], mg.old_cars = [{"vinList": cars}] * 9, cars
+    client = make_client(mg, None, server=server)
+
+    async def read(vin, basic, charge):
+        async with client.for_vehicle(vin) as car:
+            script(mg, server, basic, charge)
+            return await car.status(include_charge=True)
+
+    async def both():
+        wrong = {"fuelLevelPrc": 0, **LOW}
+        await read(COMET, {}, {})
+        # The same odometer, but another car.
+        status = await read(other, wrong, EMPTY)
+        assert level(status) == (0, None) and ranges(status) == (85.0, 85.0)
+        await read(other, {"fuelLevelPrc": 60, "fuelRange": 1300}, {"powerLevelPrc": 600, "fuelRangeElec": 1300})
+        client.reset_login_rejection()
+        for vin, percent, distance in ((COMET, 100, 200.0), (other, 60, 130.0)) * 2:
+            status = await read(vin, wrong, EMPTY)
+            assert level(status) == (percent, percent) and ranges(status) == (distance, distance)
+
+    run(both())
+
+
+def test_energy_of_a_zs_ev_uses_the_held_percentage(mg, server):
+    car = {"vin": COMET, "modelName": "ZS EV", "series": "New ZS", "modelYear": "2024"}
+    mg.new[LIST], mg.old_cars = [{"vinList": [car]}], [car]
+    read = reader(mg, server)
+    for soc in (782, 0):
+        status = read({"fuelLevelPrc": 78}, {"powerLevelPrc": soc, "realtimePower": 563})
+        assert status.charge.soc == pytest.approx(78.2)
+        assert status.charge.battery_energy_kwh == pytest.approx(39.33, abs=0.01)

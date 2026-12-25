@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import urlencode
 
@@ -273,9 +273,6 @@ def old_charge(data: dict[str, Any]) -> ChargeStatus:
     fields = dict(_block(data, "chargingStatus"))
     if "fuelRangeElec" in fields:
         fields["fuelRange"] = fields.pop("fuelRangeElec")
-    if not fields.get("chargingVoltage"):
-        # An idle car sends a made-up current here.
-        fields["chargingCurrent"] = _CHARGE_DEFAULTS["chargingCurrent"]
     for key in ("chargingState", "chargingGunState"):
         fields[key] = bool(fields[key])
     # This server keeps counting the duration after the charge has ended. While
@@ -285,6 +282,8 @@ def old_charge(data: dict[str, Any]) -> ChargeStatus:
     if not fields["chargingState"] and duration is not None and start and end:
         if end > start:
             fields["chargingDuration"] = min(duration, end - start)
-    return charge_from_fields(
+    charge = charge_from_fields(
         {**_CHARGE_DEFAULTS, **fields}, data["statusTime"], _WORKING_VOLTAGE_FACTOR
     )
+    # Without a voltage the current is made up. ``_raw`` keeps it as sent.
+    return charge if charge.charging_voltage else replace(charge, charging_current=0.0)
