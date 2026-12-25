@@ -38,6 +38,7 @@ from mg_ismart_india_client import (
 from mg_ismart_india_client.client import tyre_psi_per_unit
 from mg_ismart_india_client.crypto import encrypt_gateway_body, gateway_signature
 from mg_ismart_india_client.models import with_real_energy
+from mg_ismart_india_client.newserver import old_charge
 
 run = asyncio.run
 OLD_LEVEL = 42  # fuelLevelPrc in every status of the fake older server
@@ -173,7 +174,7 @@ def test_comet_status_and_charging(mg):
         "battery_energy_kwh": 17.3,
         "working_voltage": 122.5,
         "working_current": 0.0,
-        "charge_time_elapsed_s": 14255,
+        "charge_time_elapsed_s": 11462,
         "start_time": 1798187948,
         "end_time": 1798199410,
         "charge_time_remaining_min": None,  # 2047
@@ -736,6 +737,37 @@ def test_battery_energy(mg, server, car, soc, energy, total, expected, capacity,
     assert charge.last_charge_ending_power_kwh == pytest.approx(last)
     assert charge.total_battery_capacity_kwh == (None if capacity is None else pytest.approx(capacity))
     assert mg.old_calls == ([] if server == "new" else ["login", "/vehicle/userVinList", "charge"])
+
+
+@pytest.mark.parametrize(
+    "state, start, end, duration, expected",
+    [
+        (1, 1798187948, 1798186951, 10508, 10508),  # charging: end of the one before
+        (1, 1798187948, 1798199410, 14255, 14255),
+        (0, 1798187948, 1798199410, 11924, 11462),  # ended, plugged in
+        (0, 1798187948, 1798199410, 14255, 11462),  # unplugged
+        (0, 1798187948, 1798199410, 19975, 11462),
+        (0, 1798187948, 1798199410, 0, 0),
+        (0, 1798187948, 1798199410, None, None),
+        (0, None, 1798199410, 14255, 14255),
+        (0, 1798187948, None, 14255, 14255),
+        (0, 0, 1798199410, 1798200000, 1798200000),
+        (0, 1798187948, 0, 14255, 14255),
+        (0, 1798187948, 1798186951, 14255, 14255),
+    ],
+)
+def test_charge_duration_stops_when_the_charge_ends(state, start, end, duration, expected):
+    reply = REPLIES["comet_charging_status"]
+    fields = {
+        **reply["chargingStatus"],
+        "chargingState": state,
+        "startTime": start,
+        "endTime": end,
+        "chargingDuration": duration,
+    }
+    fields = {key: value for key, value in fields.items() if value is not None}
+    charge = old_charge({**reply, "chargingStatus": fields})
+    assert charge.charge_time_elapsed_s == expected
 
 
 def test_last_charge_ending_power_is_scaled_without_the_percentage(mg):

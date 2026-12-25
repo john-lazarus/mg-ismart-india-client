@@ -106,6 +106,10 @@ ruff check src tests
 
 ## Release notes
 
+### 1.6.1
+
+- The charging duration from the newer server stops when the charge ends. The Comet kept counting after that.
+
 ### 1.6.0
 
 - New `server` setting. `"auto"` (the default) uses MG India's newer server first and falls back to the older one. `"new"` and `"old"` use only that one. It can be set per car in `for_vehicle()`.

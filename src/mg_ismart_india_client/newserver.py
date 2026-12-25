@@ -278,6 +278,13 @@ def old_charge(data: dict[str, Any]) -> ChargeStatus:
         fields["chargingCurrent"] = _CHARGE_DEFAULTS["chargingCurrent"]
     for key in ("chargingState", "chargingGunState"):
         fields[key] = bool(fields[key])
+    # This server keeps counting the duration after the charge has ended. While
+    # charging, ``endTime`` is still that of the charge before.
+    start, end = fields.get("startTime"), fields.get("endTime")
+    duration = fields.get("chargingDuration")
+    if not fields["chargingState"] and duration is not None and start and end:
+        if end > start:
+            fields["chargingDuration"] = min(duration, end - start)
     return charge_from_fields(
         {**_CHARGE_DEFAULTS, **fields}, data["statusTime"], _WORKING_VOLTAGE_FACTOR
     )

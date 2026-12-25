@@ -334,7 +334,9 @@ class ChargeStatus:
     captured frame (same encoding)."""
 
     charge_time_elapsed_s: int | None
-    """Elapsed time in the current charge session, seconds; ``None`` if absent."""
+    """Elapsed time in the current charge session, seconds; ``None`` if absent.
+
+    From the newer server it is no longer than the session once that has ended."""
     start_time: int | None
     """Charge-session start, Unix epoch seconds; ``None`` when not charging."""
     end_time: int | None
@@ -342,7 +344,9 @@ class ChargeStatus:
 
     **Not a usable estimate.** It is a fixed offset from :attr:`start_time`
     that does not move as the charge progresses. Use
-    :attr:`charge_time_remaining_min` instead."""
+    :attr:`charge_time_remaining_min` instead.
+
+    From the newer server, once a charge has ended, it is the time it ended."""
     charge_time_remaining_min: int | None
     """Estimated minutes until the charge completes; ``None`` when the car is not
     charging or sends no countdown."""
