@@ -45,7 +45,7 @@ async with aiohttp.ClientSession() as session:
 
 `control_heated_seats(passenger=3)` changes one seat and keeps the other at the level in the last status this client read.
 
-Calls go to MG India's newer server first. A car that server can't serve moves to the older one for an hour, and then the newer one is tried again.
+Calls go to MG India's newer server first. If that server is down, the car moves to the older one for 5 minutes. If it doesn't have the account or the car, the car moves for an hour. Then the newer one is tried again. A command that may have reached MG is never sent to the other server.
 
 Commands need the PIN hash only when the older server has to be used. Without one, that command raises `MgIndiaPinRequired` and nothing is sent. The raw 4-digit control PIN is not stored by the client.
 
@@ -90,6 +90,7 @@ If the car does not answer within the wait, or MG says twice that it can't reach
 - Multi-factor login (the SMS code) isn't supported yet. If it's switched on for the account, `login()` raises `MgIndiaMfaRequired`. Switching it off in the MG app's security settings lets the client log in.
 - MG India allows one login session per account on each of its two servers. Logging in with the client signs out an MG app that uses the same account on the same server. Use a secondary account for the client: share the car with it in the MG app and keep your main account on the phone.
 - A refused login is not tried on the other server when MG gives a clear reason (wrong password, locked account, too many attempts, SMS code), because failed logins count against a daily limit.
+- When the newer server is down and the older one refuses the login, the client raises a plain `MgIndiaApiError`, not `MgIndiaLoginRejected`. The account may exist only on the newer server, so the password can still be right.
 
 ## Development
 

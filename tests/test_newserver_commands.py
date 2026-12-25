@@ -151,16 +151,24 @@ def test_unclear_outcome_with_the_target_reached_is_success(mg, why):
 
 
 @pytest.mark.parametrize("why", UNCLEAR)
-def test_unclear_outcome_proven_undone_goes_to_the_old_server(mg, why):
-    mg.new[CONTROL] = list(UNCLEAR[why])
-    mg.new[STATUS] = [mg.fresh("astor_live_status", lockStatus=1)]
+def test_unclear_outcome_never_goes_to_the_old_server(mg, why):
+    # The status shows the old state, but the command can still arrive.
     client = make_client(mg, ASTOR)
-    run(client.control_door_lock(False))
-    assert mg.commands_sent == 1
-    assert mg.old_calls == ["login", "pin", "command 2"]
-    # The newer server did answer the status, so the car stays there.
-    mg.new[STATUS] = [mg.fresh("astor_live_status")]
-    assert run(client.status()).fuel_level == 25
+    for sent, (command, state) in enumerate(
+        [
+            (client.control_door_lock(False), {"lockStatus": 1}),
+            (client.control_climate(True), {"remoteClimateStatus": 0}),
+            (client.control_climate(False), {"remoteClimateStatus": 2}),
+        ],
+        start=1,
+    ):
+        mg.new[CONTROL] = list(UNCLEAR[why])
+        mg.new[STATUS] = [mg.fresh("astor_live_status", **state)]
+        with pytest.raises(MgIndiaCommandIndeterminate):
+            run(command)
+        assert (mg.commands_sent, mg.old_commands) == (sent, [])
+        assert mg.count(STATUS) == sent
+    assert mg.old_calls == []
 
 
 @pytest.mark.parametrize(
@@ -199,7 +207,7 @@ def test_not_accepted_goes_to_the_old_server_with_the_pin(mg, why):
     run(client.find_my_car())
     assert mg.commands_sent == offered
     assert mg.old_calls == ["login", "pin", "command 0"]
-    run(client.find_my_car())  # and stays there for the hour
+    run(client.find_my_car())  # and stays there for a while
     assert mg.commands_sent == offered and mg.old_calls[3:] == ["pin", "command 0"]
 
 
@@ -292,15 +300,31 @@ def test_comet_ac_on_is_checked_afterwards(mg, charge):
     mg.new[STATUS] = [mg.fresh("comet_live_status", remoteClimateStatus=2)]
     run(client.control_climate(True))
     mg.new[CHARGE], mg.new[CONTROL] = list(charge), [DONE]
-    mg.new[STATUS] = [mg.fresh("comet_live_status")]
+    mg.new[STATUS] = [mg.fresh("comet_live_status")] * 2
+    started = mg.now
     with pytest.raises(MgIndiaCommandRefused) as err:
         run(client.control_climate(True))
     assert str(err.value) == "MG accepted the command but the AC didn't start."
+    assert mg.new[STATUS] == [] and 10 <= mg.now - started <= 20
     # no fresh status, nothing to complain about
     for replies in ([recorded("comet_live_status")], [(4, "x"), (4, "x")]):
         mg.new[CHARGE], mg.new[CONTROL], mg.new[STATUS] = list(charge), [DONE], replies
         run(client.control_climate(True))
     assert mg.commands_sent == 4 and mg.old_calls == []
+
+
+def test_comet_ac_that_shows_up_late_has_started(mg):
+    client = make_client(mg)
+    off = mg.fresh("comet_live_status")
+    for second in (
+        [mg.fresh("comet_live_status", remoteClimateStatus=2)],
+        [(4, "x"), (4, "x")],  # no second reading, so nothing is proven
+    ):
+        mg.new[CHARGE], mg.new[CONTROL] = [recorded("comet_charging_status")], [DONE]
+        mg.new[STATUS] = [off, *second]
+        run(client.control_climate(True))
+        assert mg.new[STATUS] == []
+    assert mg.commands_sent == 2 and mg.old_calls == []
 
 
 def test_comet_ac_proven_by_the_first_check_is_not_read_twice(mg):
@@ -315,3 +339,75 @@ def test_other_cars_and_comet_ac_off_are_not_checked(mg):
     run(make_client(mg, ASTOR).control_climate(True))
     run(make_client(mg, COMET).control_climate(False))
     assert mg.commands_sent == 2 and mg.count(CHARGE) == mg.count(STATUS) == 0
+
+
+# --- another car bound during a command --------------------------------------------
+
+
+COMMANDS = {
+    "lock": lambda c: c.control_door_lock(True),
+    "ac on": lambda c: c.control_climate(True),
+    "ac off": lambda c: c.control_climate(False),
+    "find": lambda c: c.find_my_car(),
+}
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize("path", [LOGIN, LIST])
+@pytest.mark.parametrize("up", [True, False])
+def test_vin_changed_before_sending_sends_nothing(mg, command, path, up):
+    client = make_client(mg, ASTOR)
+    good = mg.new[path][0]
+
+    def switch():
+        client.vin = COMET
+        return good if up else (6, "x")
+
+    mg.new[path] = [switch, *mg.new[path]]
+    mg.new[CONTROL] = [DONE]
+    with pytest.raises(MgIndiaApiError, match="VIN changed"):
+        run(COMMANDS[command](client))
+    assert mg.commands_sent == 0 and mg.old_calls == []
+    assert mg.count(STATUS) == mg.count(CHARGE) == 0
+
+
+@pytest.mark.parametrize(
+    "first", [no_connection, lambda: Http(404), lambda: (401, "x"), lambda: (6, "x")]
+)
+def test_vin_changed_before_a_repeat_sends_nothing_more(mg, first):
+    client = make_client(mg, ASTOR)
+
+    def switch():
+        client.vin = COMET
+        return first()
+
+    mg.new[CONTROL] = [switch, DONE]
+    with pytest.raises(MgIndiaApiError, match="VIN changed"):
+        run(client.control_door_lock(True))
+    assert mg.commands_sent == 1 and mg.old_calls == []
+    # The car bound now has nothing to do with it and stays on the newer server.
+    mg.new[STATUS] = [mg.fresh("comet_live_status")]
+    assert run(client.status()).fuel_level == 100
+
+
+def test_vin_changed_during_the_plug_check_sends_nothing(mg):
+    client = make_client(mg)
+
+    def switch():
+        client.vin = ASTOR
+        return recorded("comet_charging_status")
+
+    mg.new[CHARGE], mg.new[CONTROL] = [switch], [DONE]
+    with pytest.raises(MgIndiaApiError, match="VIN changed"):
+        run(client.control_climate(True))
+    assert mg.commands_sent == 0 and mg.old_calls == []
+
+
+def test_the_previous_car_is_not_mistaken_for_the_bound_one(mg):
+    client = make_client(mg)
+    run(client.vehicles())
+    assert client.vehicle.vin == COMET
+    client.vin = ASTOR
+    mg.new[CONTROL] = [DONE]
+    run(client.control_climate(True))  # no plug check and no status: not a Comet
+    assert mg.commands_sent == 1 and mg.count(CHARGE) == mg.count(STATUS) == 0

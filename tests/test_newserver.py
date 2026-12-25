@@ -166,9 +166,9 @@ def test_comet_status_and_charging(mg):
         "charging_type": 0,
         "charging_electricity_phase": None,
         "soc": 100.0,
-        "range_km": 85.0,
+        "range_km": 200.0,  # the status range, not the 85 km of the charging reply
         "charging_voltage": 0.0,
-        "charging_current": 400.0,  # as sent; meaningless while not charging
+        "charging_current": 0.0,  # sent as 400 A, with 0 V
         "battery_energy_kwh": 17.3,
         "working_voltage": 122.5,
         "working_current": 0.0,
@@ -304,13 +304,35 @@ DOWN = {
 
 @pytest.mark.parametrize("path", [LOGIN, LIST, STATUS])
 @pytest.mark.parametrize("reason", DOWN)
-def test_switches_to_the_old_server_for_an_hour(mg, path, reason):
+def test_an_outage_switches_to_the_old_server_for_five_minutes(mg, path, reason):
     mg.new[STATUS] = []
     failures = DOWN[reason]()
     mg.new[path] = [*failures, *mg.new[path]]
     client = make_client(mg)
     assert run(client.status()).fuel_level == OLD_LEVEL
     assert mg.count(path) == len(failures)
+    asked = len(mg.calls)
+    mg.now += 280
+    assert run(client.status()).fuel_level == OLD_LEVEL
+    assert len(mg.calls) == asked
+    mg.now += 20
+    mg.new[STATUS] = [mg.fresh("comet_live_status")]
+    assert run(client.status()).fuel_level == 100
+
+
+@pytest.mark.parametrize(
+    "path, reply",
+    [
+        (LOGIN, (1000036, "The account is not registered.")),
+        (LOGIN, (500, "Something new")),
+        (LIST, (1000036, "The account is not registered.")),
+        (LIST, {"vinList": REPLIES["vehicle_list"]["vinList"][1:]}),
+    ],
+)
+def test_an_account_or_car_it_does_not_have_switches_for_an_hour(mg, path, reply):
+    mg.new[path] = [reply, *mg.new[path]]
+    client = make_client(mg)
+    assert run(client.status()).fuel_level == OLD_LEVEL
     asked = len(mg.calls)
     mg.now += 3500
     assert run(client.status()).fuel_level == OLD_LEVEL
@@ -457,6 +479,76 @@ def test_outage_does_not_turn_into_a_password_problem(mg):
     assert run(client.status()).fuel_level == 100
 
 
+def test_restart_during_an_outage_is_not_a_password_problem(mg):
+    mg.old_login_error = b"The account is not registered"
+    mg.new[LOGIN] = [Http(503)] * 2
+    client = make_client(mg)
+    for call in (client.status, client.status, client.login, client.verify_pin):
+        with pytest.raises(MgIndiaApiError, match="does not accept this account") as err:
+            run(call())
+        assert not isinstance(err.value, MgIndiaLoginRejected)
+    assert mg.count(LOGIN) == 2 and mg.old_calls == ["login"]
+    mg.now += 300  # still down: asked again, but the old server is not
+    mg.new[LOGIN] = [no_connection(), no_connection()]
+    with pytest.raises(MgIndiaApiError) as err:
+        run(client.status())
+    assert not isinstance(err.value, MgIndiaLoginRejected)
+    assert mg.count(LOGIN) == 4 and mg.old_calls == ["login"]
+    mg.now += 300
+    mg.new[LOGIN], mg.new[STATUS] = [{"access_token": TOKEN}], [mg.fresh("comet_live_status")]
+    assert run(client.status()).fuel_level == 100
+
+
+def test_old_refusal_is_final_only_while_the_new_server_refuses_too(mg):
+    mg.old_login_error = b"Incorrect password"
+    unregistered = (1000036, "The account is not registered.")
+    mg.new[LOGIN] = [unregistered]
+    client = make_client(mg)
+    for _ in range(2):
+        with pytest.raises(MgIndiaLoginRejected, match="Incorrect password"):
+            run(client.status())
+    assert mg.count(LOGIN) == 1 and mg.old_calls == ["login"]
+    # The next time it is asked it is down, so it says nothing about the account.
+    mg.now += 3700
+    mg.new[LOGIN] = [Http(503)] * 2
+    with pytest.raises(MgIndiaApiError) as err:
+        run(client.status())
+    assert not isinstance(err.value, MgIndiaLoginRejected)
+    # Credentials entered again are tried right away, on the newer server first.
+    client.password = "another-Pass"
+    client.reset_login_rejection()
+    mg.new[LOGIN] = [unregistered]
+    with pytest.raises(MgIndiaLoginRejected, match="Incorrect password"):
+        run(client.status())
+    assert mg.count(LOGIN) == 4 and mg.old_calls == ["login", "login"]
+
+
+@pytest.mark.parametrize(
+    "password, message, shown, kind",
+    [
+        ("password", "Incorrect password", "Incorrect [redacted]", MgIndiaLoginRejected),
+        ("locked", "Account locked", "Account [redacted]", MgIndiaLoginRejected),
+        ("SMS", "Enter the SMS code", "Enter the [redacted] code", MgIndiaMfaRequired),
+    ],
+)
+def test_refusal_is_recognised_although_it_contains_the_password(mg, password, message, shown, kind):
+    mg.new[LOGIN] = [(500, message)]
+    client = make_client(mg)
+    client.password = password
+    with pytest.raises(MgIndiaLoginRejected) as err:
+        run(client.login())
+    assert type(err.value) is kind and shown in str(err.value) and message not in str(err.value)
+    assert mg.count(LOGIN) == 1 and mg.old_calls == []
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 429])
+def test_unreadable_4xx_login_is_posted_once(mg, status):
+    mg.new[LOGIN] = [Http(status, "<html>")]
+    client = make_client(mg)
+    assert run(client.status()).fuel_level == OLD_LEVEL
+    assert mg.count(LOGIN) == 1 and mg.old_calls == ["login", "status"]
+
+
 # --- vehicles, capabilities, saved status ----------------------------------------
 
 
@@ -560,6 +652,35 @@ def test_saved_status_is_new_server_only(mg):
     assert mg.count(SAVED) == 2 and mg.old_calls == []
 
 
+# --- charging values -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("voltage", [0, -128, None])
+def test_current_without_a_voltage_is_zero(mg, voltage):
+    mg.new[CHARGE] = [recorded("comet_charging_status", chargingVoltage=voltage, chargingCurrent=12000)]
+    charge = run(make_client(mg).charge_status())
+    assert (charge.charging_current, charge.charging_voltage) == (0.0, 0.0)
+
+
+def test_current_with_a_voltage_is_kept(mg):
+    mg.new[CHARGE] = [recorded("comet_charging_status", chargingVoltage=480, chargingCurrent=19800)]
+    assert run(make_client(mg).charge_status()).charging_current == pytest.approx(10.0)
+
+
+@pytest.mark.parametrize("plugged_in, sent", [(1, 2000), (1, 850), (0, 850)])
+def test_charging_range_is_the_range_of_the_status(mg, plugged_in, sent):
+    charging = recorded("comet_charging_status", chargingGunState=plugged_in, fuelRangeElec=sent)
+    client = make_client(mg)
+    mg.new[STATUS], mg.new[CHARGE] = [recorded("comet_live_status")], [charging]
+    status = run(client.status(include_charge=True))
+    assert status.range_km == status.charge.range_km == 200.0
+    # A status without a range leaves the charging reply's own.
+    mg.new[STATUS] = [recorded("comet_live_status", fuelRange=-128)]
+    mg.new[CHARGE] = [charging]
+    status = run(client.status(include_charge=True))
+    assert (status.range_km, status.charge.range_km) == (None, sent / 10)
+
+
 # --- battery energy --------------------------------------------------------------
 
 
@@ -582,37 +703,63 @@ def listed(model, series, year="2024"):
 
 @pytest.mark.parametrize("server", ["new", "old"])
 @pytest.mark.parametrize(
-    "car, soc, energy, total, expected, capacity",
+    # The last charge ended at 20.0 kWh as the car counts, whatever is left now.
+    "car, soc, energy, total, expected, capacity, last",
     [
-        (listed("Comet EV", "E230"), 94.0, 193, None, 16.262, None),
-        (listed("Comet EV", "E230"), 97.0, 199, None, 16.781, None),
-        (listed("Comet EV", "E230"), 100.0, 206, 206, 17.3, 17.3),
-        (listed("ZS EV", "New ZS"), 75.2, 541, 720, 37.8256, 50.3),
-        (listed("Excite Pro", "New ZS"), 86.6, 623, 720, 43.5598, 50.3),
-        (listed("ZS EV", "ZS EV", "2021"), 75.2, 541, 720, 33.464, 44.5),
+        (listed("Comet EV", "E230"), 94.0, 193, None, 16.262, None, 16.79612),
+        (listed("Comet EV", "E230"), 97.0, 199, None, 16.781, None, 16.79612),
+        (listed("Comet EV", "E230"), 100.0, 206, 206, 17.3, 17.3, 16.79612),
+        (listed("ZS EV", "New ZS"), 75.2, 541, 720, 37.8256, 50.3, 13.97222),
+        (listed("Excite Pro", "New ZS"), 86.6, 623, 720, 43.5598, 50.3, 13.97222),
+        (listed("ZS EV", "ZS EV", "2021"), 75.2, 541, 720, 33.464, 44.5, 12.36111),
         # a car that does measure keeps its own values
-        (listed("ZS EV", "New ZS", "2025"), 75.2, 400, 503, 40.0, 50.3),
-        (listed("HECTOR Tomahawk", "Hector EV"), 100.0, 691, 720, 69.1, 72.0),
-        (listed("Windsor EV", "EQ100"), 100.0, 373, None, 37.3, None),
+        (listed("ZS EV", "New ZS", "2025"), 75.2, 400, 503, 40.0, 50.3, 20.0),
+        (listed("HECTOR Tomahawk", "Hector EV"), 100.0, 691, 720, 69.1, 72.0, 20.0),
+        (listed("Windsor EV", "EQ100"), 100.0, 373, None, 37.3, None, 20.0),
     ],
 )
-def test_battery_energy(mg, server, car, soc, energy, total, expected, capacity):
+def test_battery_energy(mg, server, car, soc, energy, total, expected, capacity, last):
     client = make_client(mg)
     if server == "new":
         mg.new[LIST] = [{"vinList": [car]}]
-        mg.new[CHARGE] = [charge_reply(soc, energy, total)]
+        mg.new[CHARGE] = [charge_reply(soc, energy, total, ending=200)]
     else:
         mg.new[LIST], mg.old_cars = [(6, "x")], [car]
         mg.old_charge = {
-            "powerLevelPrc": round(soc * 10), "realtimePower": energy, "lastChargeEndingPower": energy,
+            "powerLevelPrc": round(soc * 10), "realtimePower": energy, "lastChargeEndingPower": 200,
             **({} if total is None else {"totalBatteryCapacity": total}),
         }  # fmt: skip
     run(client.vehicles())
     charge = run(client.charge_status())
     assert charge.battery_energy_kwh == pytest.approx(expected)
-    assert charge.last_charge_ending_power_kwh == pytest.approx(expected)
+    assert charge.last_charge_ending_power_kwh == pytest.approx(last)
     assert charge.total_battery_capacity_kwh == (None if capacity is None else pytest.approx(capacity))
     assert mg.old_calls == ([] if server == "new" else ["login", "/vehicle/userVinList", "charge"])
+
+
+def test_energy_of_the_last_charge_does_not_follow_the_battery_level(mg):
+    client = make_client(mg)
+    for soc, energy in ((100.0, 206), (50.0, 103), (5.0, 10)):
+        mg.new[CHARGE] = [charge_reply(soc, energy, ending=206)]
+        charge = run(client.charge_status())
+        assert charge.battery_energy_kwh == pytest.approx(17.3 * soc / 100)
+        assert charge.last_charge_ending_power_kwh == pytest.approx(17.3)
+    mg.new[CHARGE] = [charge_reply(50.0, 87, ending=206)]  # not the fixed calculation
+    charge = run(client.charge_status())
+    assert charge.last_charge_ending_power_kwh == pytest.approx(20.6)
+
+
+@pytest.mark.parametrize("car, fixed, pack", [(listed("Comet EV", "E230"), 206, 17.3), (listed("ZS EV", "New ZS"), 720, 50.3)])
+def test_cut_off_energy_is_recognised_at_every_battery_level(mg, car, fixed, pack):
+    client = make_client(mg)
+    mg.new[LIST] = [{"vinList": [car]}]
+    for tenths in range(1, 1001):
+        mg.new[LOGIN] = [{"access_token": TOKEN}]
+        mg.new[CHARGE] = [charge_reply(tenths / 10, fixed * tenths // 1000)]
+        assert run(client.charge_status()).battery_energy_kwh == pytest.approx(pack * tenths / 1000)
+    # 0.1 kWh is all the cutting explains.
+    mg.new[CHARGE] = [charge_reply(10.0, fixed // 10 - 3)]
+    assert run(client.charge_status()).battery_energy_kwh == pytest.approx((fixed // 10 - 3) / 10)
 
 
 def test_battery_energy_edges(mg):

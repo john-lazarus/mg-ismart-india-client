@@ -105,28 +105,29 @@ def with_real_energy(charge: ChargeStatus, vehicle: Vehicle | None) -> ChargeSta
     """Replace the made-up battery energy of a Comet or ZS EV with percent x real pack.
 
     Both report percent x a fixed number instead of a measurement. Only values that
-    match that fixed number within 2% are replaced.
+    match that fixed number are replaced. The car cuts the energy to 0.1 kWh, so that
+    much is allowed too where it is more than 2%.
     """
     battery = _fixed_battery(vehicle) if vehicle is not None else None
     if battery is None or not charge.soc:
         return charge
     fixed, pack = battery
 
-    def is_fixed(kwh: float) -> bool:
-        return abs(kwh - fixed) <= fixed * 0.02
+    def matches(kwh: float, expected: float) -> bool:
+        return abs(kwh - expected) <= max(expected * 0.02, 0.1) + 1e-9
 
     share = charge.soc / 100
-    if not is_fixed(charge.battery_energy_kwh / share):
+    if not matches(charge.battery_energy_kwh, fixed * share):
         return charge
     total = charge.total_battery_capacity_kwh
+    ending = charge.last_charge_ending_power_kwh
     return replace(
         charge,
         battery_energy_kwh=pack * share,
-        last_charge_ending_power_kwh=(
-            None if charge.last_charge_ending_power_kwh is None else pack * share
-        ),
+        # From when the last charge ended, so today's percentage says nothing about it.
+        last_charge_ending_power_kwh=None if ending is None else ending * pack / fixed,
         total_battery_capacity_kwh=(
-            pack if total is not None and is_fixed(total) else total
+            pack if total is not None and matches(total, fixed) else total
         ),
     )
 
@@ -366,12 +367,12 @@ class ChargeStatus:
     """Total pack capacity, kilowatt-hours (raw x 0.1); absent in captured frames,
     but the scale matches the global SAIC schema for this field."""
     last_charge_ending_power_kwh: float | None
-    """The frame's ``lastChargeEndingPower``, kilowatt-hours.
+    """Energy in the pack when the last charge ended, kilowatt-hours (the frame's
+    ``lastChargeEndingPower``).
 
-    **Despite the name, not the energy the last charge ended at**: it tracks
-    live pack energy and mirrors :attr:`battery_energy_kwh`. A caller wanting
-    the real ending energy adds :attr:`power_usage_since_last_charge_kwh` to
-    the pack energy."""
+    Frames captured around a charge show the same value as :attr:`battery_energy_kwh`.
+    For the Comet and the ZS EV the client scales it to the real pack size, like
+    :attr:`battery_energy_kwh`."""
     fota_lowest_voltage_raw: int | None
     """Lowest cell voltage reported for FOTA, in **raw units** (unconfirmed)."""
 

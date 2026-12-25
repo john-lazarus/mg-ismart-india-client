@@ -67,16 +67,26 @@ _WORKING_VOLTAGE_FACTOR = 0.25
 class UseOldServer(MgIndiaApiError):
     """The newer server cannot serve this call. Internal: callers never see it.
 
-    ``maybe_sent`` is False only when the request surely was not processed, and
-    ``timed_out`` is True when no answer came in time.
+    ``maybe_sent`` is False only when the request surely was not processed,
+    ``timed_out`` is True when no answer came in time, and ``client_error`` when it
+    was an HTTP 4xx that could not be read. ``outage`` is False when the server
+    works but does not serve this account.
     """
 
     def __init__(
-        self, message: str, *, maybe_sent: bool = False, timed_out: bool = False
+        self,
+        message: str,
+        *,
+        maybe_sent: bool = False,
+        timed_out: bool = False,
+        client_error: bool = False,
+        outage: bool = True,
     ) -> None:
         super().__init__(message)
         self.maybe_sent = maybe_sent
         self.timed_out = timed_out
+        self.client_error = client_error
+        self.outage = outage
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,9 +162,11 @@ async def call(
         raise UseOldServer(
             f"MG's newer server answered HTTP {status}", maybe_sent=status != 404
         )
-    signed_out = status in (401, 403)
+    signed_out = status in (401, 403) and not form  # a login has no session to lose
     unreadable = UseOldServer(
-        "The answer of MG's newer server could not be read", maybe_sent=True
+        "The answer of MG's newer server could not be read",
+        maybe_sent=True,
+        client_error=status >= 400,
     )
     try:
         payload = json.loads(
@@ -261,6 +273,9 @@ def old_charge(data: dict[str, Any]) -> ChargeStatus:
     fields = dict(_block(data, "chargingStatus"))
     if "fuelRangeElec" in fields:
         fields["fuelRange"] = fields.pop("fuelRangeElec")
+    if not fields.get("chargingVoltage"):
+        # An idle car sends a made-up current here.
+        fields["chargingCurrent"] = _CHARGE_DEFAULTS["chargingCurrent"]
     for key in ("chargingState", "chargingGunState"):
         fields[key] = bool(fields[key])
     return charge_from_fields(

@@ -469,6 +469,7 @@ def test_login_rejection_is_latched_until_credentials_change(monkeypatch):
 
     async def run():
         c = MgIndiaClient(_login_session(posts), "9876543210", "secret")
+        c._new_refused = (c.phone, None)  # the newer server does not have the account
         with pytest.raises(MgIndiaMfaRequired):
             await c.login()
         with pytest.raises(MgIndiaMfaRequired, match="mfa on") as err:

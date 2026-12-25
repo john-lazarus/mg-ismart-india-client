@@ -86,8 +86,13 @@ GATEWAY_SESSION_INVALID_CODES = (2, 7, 15016)
 CHARGE_RESULT_UNAVAILABLE = (5,)
 # The newer server is asked again this often until the car's answer is there.
 NEW_POLL_DELAY = 3.0
-# How long a car stays on the older server before the newer one is tried again.
+# How long a car stays on the older server before the newer one is tried again: when
+# the newer one does not have the account or the car, and when it was only down.
 OLD_SERVER_SECONDS = 60 * 60
+OUTAGE_SECONDS = 5 * 60
+# The Comet's AC can take a moment to show up in the status.
+COMET_CHECK_DELAY = 10.0
+VIN_CHANGED = "VIN changed before the command was sent"
 COMET_PLUGGED_IN = "The Comet can't run its AC while it's plugged in."
 COMET_NOT_STARTED = "MG accepted the command but the AC didn't start."
 TYRE_PSI_PER_UNIT = 0.2
@@ -496,8 +501,9 @@ _REFUSED_TEXT = re.compile(
 )
 
 
-def _login_refusal(detail: str) -> MgIndiaLoginRejected:
-    if _MFA_TEXT.search(detail):
+def _login_refusal(message: str, detail: str) -> MgIndiaLoginRejected:
+    """The error for MG's ``message``. Only ``detail`` is shown."""
+    if _MFA_TEXT.search(message):
         return MgIndiaMfaRequired(
             "MG India login needs an SMS code because multi-factor login is on "
             "for this account. Turn it off in the MG iSMART app's security "
@@ -531,7 +537,7 @@ def login_error_from_response(payload: bytes) -> MgIndiaApiError | None:
     if isinstance(message, (bytes, bytearray)):
         message = message.decode("utf-8", "replace").strip()
     detail = message or f"result {result}"
-    return _login_refusal(detail)
+    return _login_refusal(detail, detail)
 
 
 def decode_login_response(raw: str) -> tuple[str, str]:
@@ -591,9 +597,10 @@ def _on_old_server(method):
 class MgIndiaClient:
     """Client for one MG India account (one or more cars).
 
-    MG India runs two servers. Calls go to the newer one first; a car it cannot
-    serve is moved to the older one for an hour. :meth:`gateway_get` and
-    :meth:`verify_pin` exist on the older server only.
+    MG India runs two servers. Calls go to the newer one first. A car it does not
+    have is moved to the older one for an hour, and for 5 minutes when the newer one
+    is down. :meth:`gateway_get` and :meth:`verify_pin` exist on the older server
+    only.
 
     For several cars, run each car's calls inside ``async with
     client.for_vehicle(vin, pin_hash):``, which serializes them on the client.
@@ -630,10 +637,10 @@ class MgIndiaClient:
         # Per server ("new", "old"): (phone, password, error type, error args) of
         # the last definitive login refusal.
         self._login_rejected: dict[str, tuple[str, str, type, tuple]] = {}
-        # (phone, password) the newer server last accepted, or refused without a
-        # reason this client recognises.
-        self._new_accepted: tuple[str, str] | None = None
-        self._new_refused: tuple[str, str] | None = None
+        # Set while the newer server's last answer to a login was a refusal that
+        # leaves the decision to the older one: (phone, None) for an account it does
+        # not have, (phone, password) for a reason this client does not recognise.
+        self._new_refused: tuple[str, str | None] | None = None
         self._new_token: str | None = None
         self._new_logins = 0
         self._new_cars: dict[str, Vehicle] = {}
@@ -662,13 +669,14 @@ class MgIndiaClient:
         return bool(self.pin_hash)
 
     def reset_login_rejection(self) -> None:
-        """Let login() try the same credentials again.
+        """Let login() try the same credentials again, on the newer server first.
 
         Call only after the user re-entered and confirmed them (for example a
         reauthentication form), never on a timer or retry loop.
         """
         self._login_rejected.clear()
         self._new_refused = None
+        self._old_until.clear()
 
     def _reason(self, value: Any) -> str | None:
         """Server text for an error, also hiding this client's own credentials and session."""
@@ -710,8 +718,10 @@ class MgIndiaClient:
         until = max(self._old_until.get(self.vin, 0), self._old_until.get(None, 0))
         return time.monotonic() < until
 
-    def _use_old_server(self) -> None:
-        self._old_until[self.vin] = time.monotonic() + OLD_SERVER_SECONDS
+    def _use_old_server(self, *, outage: bool) -> None:
+        self._old_until[self.vin] = time.monotonic() + (
+            OUTAGE_SECONDS if outage else OLD_SERVER_SECONDS
+        )
 
     async def _on_new_server(self) -> bool:
         """True when the newer server serves the bound car."""
@@ -724,11 +734,11 @@ class MgIndiaClient:
         if self.vin not in self._new_cars:
             try:
                 await self._new_list()
-            except UseOldServer:
-                self._use_old_server()
+            except UseOldServer as err:
+                self._use_old_server(outage=err.outage)
                 return False
             if self.vin not in self._new_cars:
-                self._use_old_server()
+                self._use_old_server(outage=False)
                 return False
         return True
 
@@ -740,6 +750,7 @@ class MgIndiaClient:
 
     async def _new_login(self) -> None:
         self._raise_if_refused("new")
+        self._new_refused = None
         # Trimmed like on the older server, so a longer stored password keeps working.
         form = newserver.login_form(self.phone, self.password[:PASSWORD_MAX_LEN])
         try:
@@ -752,20 +763,20 @@ class MgIndiaClient:
         if reply.code == 0 and token:
             self._new_token = str(token)
             self._new_logins += 1
-            self._new_accepted, self._new_refused = credentials, None
             return
-        if reply.code == newserver.CODE_UNAVAILABLE:
+        if reply.code in (0, newserver.CODE_UNAVAILABLE):
             raise UseOldServer("MG's newer server is not available")
-        self._new_accepted = None
         if reply.code == newserver.CODE_NOT_REGISTERED:
-            raise UseOldServer("The account is not on MG's newer server")
-        detail = self._reason(reply.message) or ""
-        if _MFA_TEXT.search(detail) or _REFUSED_TEXT.search(detail):
-            error = _login_refusal(detail)
+            self._new_refused = (self.phone, None)
+            raise UseOldServer("The account is not on MG's newer server", outage=False)
+        # Matched as MG wrote it: hiding the password can hide the reason too.
+        message = reply.message if isinstance(reply.message, str) else ""
+        if _MFA_TEXT.search(message) or _REFUSED_TEXT.search(message):
+            error = _login_refusal(message, self._reason(message) or "")
             self._login_rejected["new"] = (*credentials, type(error), error.args)
             raise error
         self._new_refused = credentials
-        raise UseOldServer("MG's newer server refused the login")
+        raise UseOldServer("MG's newer server refused the login", outage=False)
 
     async def _new_send(
         self,
@@ -777,14 +788,24 @@ class MgIndiaClient:
     ) -> newserver.Reply:
         """Send a request, and once more if the server itself failed."""
         request["event_id"] = event_id
-        try:
-            return await newserver.call(self.session, method, path, **request)
-        except UseOldServer as err:
-            # A command that may have arrived is never sent again.
-            if path == newserver.CONTROL_PATH and event_id == "0" and err.maybe_sent:
-                raise
-        await asyncio.sleep(STATUS_DELAY)
-        return await newserver.call(self.session, method, path, **request)
+        command = path == newserver.CONTROL_PATH and event_id == "0"
+        repeated = False
+        while True:
+            if command and request["body"]["vin"] != newserver.hash_vin(self.vin or ""):
+                raise MgIndiaApiError(VIN_CHANGED)
+            try:
+                return await newserver.call(self.session, method, path, **request)
+            except UseOldServer as err:
+                # A command that may have arrived is never sent again, and a login
+                # that got an answer may have cost one of the day's attempts.
+                if (
+                    repeated
+                    or (command and err.maybe_sent)
+                    or (path == newserver.LOGIN_PATH and err.client_error)
+                ):
+                    raise
+            repeated = True
+            await asyncio.sleep(STATUS_DELAY)
 
     async def _new_call(
         self,
@@ -814,7 +835,10 @@ class MgIndiaClient:
         if reply.code == newserver.CODE_CAR_NOT_REACHED:
             raise MgIndiaVehicleUnreachable(unreachable)
         if reply.code in (newserver.CODE_UNAVAILABLE, newserver.CODE_NOT_REGISTERED):
-            raise UseOldServer("MG's newer server is not available")
+            raise UseOldServer(
+                "MG's newer server is not available",
+                outage=reply.code == newserver.CODE_UNAVAILABLE,
+            )
         if reply.code != 0:
             raise self._gateway_error(reply.code, reply.message)
 
@@ -888,9 +912,14 @@ class MgIndiaClient:
         )
         if include_charge:
             try:
-                status = replace(status, charge=await self._new_charge(car))
+                charge = await self._new_charge(car)
             except MgIndiaApiError:
                 pass  # the status is good without the optional charging read
+            else:
+                if status.range_km is not None:
+                    # A Comet's charging reply gives another range once unplugged.
+                    charge = replace(charge, range_km=status.range_km)
+                status = replace(status, charge=charge)
         if self.vin != car.vin:
             raise MgIndiaApiError("VIN changed during polling")
         return status
@@ -909,9 +938,9 @@ class MgIndiaClient:
             raise ChargingStatusUnavailable(unavailable) from err
 
     async def _new_control(
-        self, name: str, typ: int, params: list[tuple[int, bytes]]
+        self, name: str, typ: int, params: list[tuple[int, bytes]], vin: str | None
     ) -> None:
-        """Send one command and wait for its result. It is sent to MG once.
+        """Send one command and wait for its result. MG accepts it at most once.
 
         :raises UseOldServer: the server failed before it could accept the command.
         :raises MgIndiaCommandIndeterminate: no clear answer after sending it.
@@ -923,7 +952,7 @@ class MgIndiaClient:
             ]
             or None,
             "rvcReqType": str(typ),
-            "vin": newserver.hash_vin(self.vin or ""),
+            "vin": newserver.hash_vin(vin or ""),
         }
         unclear = f"{name} completion is unknown"
         deadline = time.monotonic() + CONTROL_ATTEMPTS * CONTROL_DELAY
@@ -989,8 +1018,8 @@ class MgIndiaClient:
         if not _OLD_SERVER_ONLY.get() and not self._new_paused():
             try:
                 return await self._new_login()
-            except UseOldServer:
-                self._use_old_server()
+            except UseOldServer as err:
+                self._use_old_server(outage=err.outage)
         # What the newer server refused for good is not tried here either.
         self._raise_if_refused("new")
         credentials = (self.phone, self.password)
@@ -1000,14 +1029,14 @@ class MgIndiaClient:
         except MgIndiaLoginRejected as err:
             verdict = (*credentials, type(err), err.args)
             self._login_rejected["old"] = verdict
-            if self._new_refused == credentials:
-                self._login_rejected["new"] = verdict
-            if self._new_accepted == credentials:
-                # The credentials are right, the account just is not on this server.
+            if self._new_refused not in (credentials, (self.phone, None)):
+                # The newer server did not refuse them, so they may well be right.
                 raise MgIndiaApiError(
                     "MG's newer server is not available and the older one does not "
                     "accept this account"
                 ) from None
+            if self._new_refused == credentials:
+                self._login_rejected["new"] = verdict
             raise
 
     async def _old_login(self) -> None:
@@ -1109,13 +1138,13 @@ class MgIndiaClient:
         if not _OLD_SERVER_ONLY.get() and not self._new_paused():
             try:
                 new = await self._new_list()
-            except UseOldServer:
-                self._use_old_server()
+            except UseOldServer as err:
+                self._use_old_server(outage=err.outage)
             else:
                 if self.vin in self._new_cars:
                     return new
                 if self.vin:
-                    self._use_old_server()
+                    self._use_old_server(outage=False)
                     new = None
         try:
             data = await self.gateway_get("/vehicle/userVinList")
@@ -1366,7 +1395,13 @@ class MgIndiaClient:
 
     def _car(self) -> Vehicle | None:
         """The bound car, as far as a vehicle list has shown it."""
-        return self.vehicle or self._new_cars.get(self.vin or "")
+        if self.vehicle and self.vehicle.vin == self.vin:
+            return self.vehicle
+        return self._new_cars.get(self.vin or "")
+
+    def _same_car(self, vin: str | None) -> None:
+        if self.vin != vin:
+            raise MgIndiaApiError(VIN_CHANGED)
 
     async def status(self, *, include_charge: bool = False) -> Status:
         """Full vehicle status, optionally with the EV charging frame attached.
@@ -1399,8 +1434,8 @@ class MgIndiaClient:
             try:
                 self.last_status = await self._new_status(include_charge)
                 return self.last_status
-            except UseOldServer:
-                self._use_old_server()
+            except UseOldServer as err:
+                self._use_old_server(outage=err.outage)
         status_obj, charge_obj = await self._poll_status_and_charge(
             need_status=True, need_charge=include_charge, label="Status"
         )
@@ -1432,7 +1467,7 @@ class MgIndiaClient:
             )
             self._raise_for_code(reply, "Saved status is not available")
         except UseOldServer as err:
-            self._use_old_server()
+            self._use_old_server(outage=err.outage)
             raise MgIndiaApiError("The saved status needs MG's newer server") from err
         data = newserver.clean(reply.data)
         if newserver.is_filler(data, None):
@@ -1475,8 +1510,8 @@ class MgIndiaClient:
         if await self._on_new_server():
             try:
                 return await self._new_charge(self._new_cars[self.vin])
-            except UseOldServer:
-                self._use_old_server()
+            except UseOldServer as err:
+                self._use_old_server(outage=err.outage)
         _, charge_obj = await self._poll_status_and_charge(
             need_status=False, need_charge=True, label="Charge status"
         )
@@ -1623,15 +1658,18 @@ class MgIndiaClient:
         raise MgIndiaCommandIndeterminate(f"{name} did not complete")
 
     async def _reached(
-        self, target: tuple[str, bool], since: float | None = None
+        self, target: tuple[str, bool], vin: str | None, since: float | None = None
     ) -> bool | None:
-        """Whether a fresh status shows the wanted state, or None if it proves nothing.
+        """Whether a fresh status of ``vin`` shows the wanted state, or None if it
+        proves nothing.
 
         ``target`` is a :class:`Status` field and its wanted value. A reading counts
         as a success when it is newer than ``since`` (default: this check), and as a
         failure only when it is newer than this check.
         """
-        vin, started = self.vin, time.time()
+        if self.vin != vin:
+            return None
+        started = time.time()
         try:
             status = await self.status()
         except _READ_ERRORS:
@@ -1651,34 +1689,34 @@ class MgIndiaClient:
         target: tuple[str, bool] | None = None,
         *,
         check_any_error: bool = False,
+        vin: str | None = None,
     ) -> bool:
         """Run a command on the newer server, or on the older one if that must be.
 
-        It goes on to the older server only when the newer one did not accept it, or
-        when a fresh status proves it had no effect. After an unclear outcome (or any
-        error, with ``check_any_error``) the ``target`` state counts as success.
+        It goes on to the older server only when the newer one surely did not accept
+        it; a command that may have reached MG is never sent again. After an unclear
+        outcome (or any error, with ``check_any_error``) a fresh status with the
+        ``target`` state counts as success. Nothing is sent if the bound car is no
+        longer ``vin`` (default: the car bound now).
 
         :returns: True if a status already proved the target state.
         """
-        if not self.vin:
+        vin = vin or self.vin
+        if not vin:
             await self.vehicles()
-        if await self._on_new_server():
-            sent_at = time.time()
-            try:
-                await self._new_control(name, typ, params)
-                return False
-            except UseOldServer:
-                self._use_old_server()
-            except MgIndiaApiError as err:
-                unclear = isinstance(err, MgIndiaCommandIndeterminate)
-                reached = None
-                if target and (unclear or check_any_error):
-                    reached = await self._reached(target, sent_at)
-                if reached:
-                    return True
-                if not unclear or reached is None:
-                    raise err from err.__cause__
+            vin = self.vin
+        on_new_server = await self._on_new_server()
+        sent_at = time.time() if on_new_server else None
         try:
+            if on_new_server:
+                try:
+                    await self._new_control(name, typ, params, vin)
+                    return False
+                except UseOldServer as err:
+                    self._same_car(vin)
+                    self._use_old_server(outage=err.outage)
+                    sent_at = None
+            self._same_car(vin)
             await self._control(name, typ, params)
             return False
         except MgIndiaPinRequired:
@@ -1687,7 +1725,7 @@ class MgIndiaClient:
             if (
                 target
                 and (check_any_error or isinstance(err, MgIndiaCommandIndeterminate))
-                and await self._reached(target)
+                and await self._reached(target, vin, sent_at)
             ):
                 return True
             raise err from err.__cause__
@@ -1699,9 +1737,11 @@ class MgIndiaClient:
             else [(19, b"\x00"), (20, b"\x00"), (255, b"\x00")]
         )
         target = ("climate_running", bool(on))
-        comet = False
+        vin, comet = self.vin, False
         if on:
             await self._on_new_server()  # also finds out which car this is
+            vin = vin or self.vin
+            self._same_car(vin)
             comet = is_comet(self._car())
         if comet:
             try:
@@ -1711,10 +1751,12 @@ class MgIndiaClient:
             if plugged_in:
                 raise MgIndiaCommandRefused(COMET_PLUGGED_IN, reason=COMET_PLUGGED_IN)
         proven = await self._command(
-            "Climate", 6, params, target, check_any_error=not on
+            "Climate", 6, params, target, check_any_error=not on, vin=vin
         )
-        if comet and not proven and await self._reached(target) is False:
-            raise MgIndiaCommandRefused(COMET_NOT_STARTED, reason=COMET_NOT_STARTED)
+        if comet and not proven and await self._reached(target, vin) is False:
+            await asyncio.sleep(COMET_CHECK_DELAY)  # the first reading can be too early
+            if await self._reached(target, vin) is False:
+                raise MgIndiaCommandRefused(COMET_NOT_STARTED, reason=COMET_NOT_STARTED)
 
     async def control_door_lock(self, lock: bool) -> None:
         params = (
