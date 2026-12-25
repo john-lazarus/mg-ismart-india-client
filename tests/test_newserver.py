@@ -703,6 +703,51 @@ def listed(model, series, year="2024"):
     }  # fmt: skip
 
 
+def tomahawk(engine="0", model="TOMAHAWK", series="F520SR MY26"):
+    """The all-electric Hector Tomahawk as an owner's vehicle list has it."""
+    flags = {
+        "EV": "0", "BType": "0", "ENGINE": engine, "ENERGY": "1", "BATTERY": "1", "S35": "1",
+        "S61": "1", "T11": "1", "BOOT": "1", "WINDOW": "1111", "DOOR": "1111", "J17": "1",
+    }  # fmt: skip
+    return {
+        "vin": COMET, "brandName": "MG", "modelName": model, "series": series, "modelYear": 2026,
+        "vehicleModelConfiguration": [
+            {"itemCode": code, "itemValue": value} for code, value in flags.items() if value is not None
+        ],
+    }  # fmt: skip
+
+
+def test_tomahawk_ev_is_electric_and_reads_charging(mg):
+    mg.new[LIST] = [{"vinList": [tomahawk()]}]
+    mg.new[STATUS] = [recorded("comet_live_status", fuelRange=4900)]
+    mg.new[CHARGE] = [
+        recorded(
+            "comet_charging_status",
+            chargingState=1, chargingGunState=1, powerLevelPrc=1000,
+            realtimePower=691, totalBatteryCapacity=720,
+        )  # fmt: skip
+    ]
+    client = make_client(mg)
+    (car,) = run(client.vehicles())
+    assert car.is_electric
+    status = run(client.status(include_charge=True))
+    charge = status.charge
+    assert charge.is_charging
+    assert (charge.soc, charge.battery_energy_kwh) == (100.0, pytest.approx(69.1))
+    assert status.range_km == charge.range_km == 490.0
+
+
+@pytest.mark.parametrize(
+    "car",
+    [tomahawk(engine="1"), tomahawk(engine=None), tomahawk(model="HECTOR", series="Hector")],
+)
+def test_other_hectors_are_not_electric(mg, car):
+    mg.new[LIST] = [{"vinList": [car]}]
+    (vehicle,) = run(make_client(mg).vehicles())
+    assert vehicle.is_electric is False
+    assert replace(vehicle, name="Tomahawk").is_electric is False
+
+
 @pytest.mark.parametrize("server", ["new", "old"])
 @pytest.mark.parametrize(
     # lastChargeEndingPower is 20.0 kWh as the car counts, whatever the percentage.
@@ -716,7 +761,7 @@ def listed(model, series, year="2024"):
         (listed("ZS EV", "ZS EV", "2021"), 75.2, 541, 720, 33.464, 44.5, 12.36111),
         # a car that does measure keeps its own values
         (listed("ZS EV", "New ZS", "2025"), 75.2, 400, 503, 40.0, 50.3, 20.0),
-        (listed("HECTOR Tomahawk", "Hector EV"), 100.0, 691, 720, 69.1, 72.0, 20.0),
+        (tomahawk(), 100.0, 691, 720, 69.1, 72.0, 20.0),
         (listed("Windsor EV", "EQ100"), 100.0, 373, None, 37.3, None, 20.0),
     ],
 )

@@ -71,6 +71,12 @@ class Vehicle:
         text = " ".join(str(v or "") for v in (self.name, self.model, self.brand, ev, btype))
         if re.search(r"\bev\b|electric|comet|windsor", text, re.I):
             return True
+        # MG's list marks the all-electric Tomahawk EV 0; ENGINE 0 tells it from the hybrid.
+        if (
+            re.search(r"\btomahawk\b", f"{self.model} {self.series}", re.I)
+            or _norm(self.series).startswith("f520sr")
+        ) and str(_vehicle_config(self, "ENGINE")).strip() == "0":
+            return True
         if any(str(v).strip() == "0" for v in (ev, btype) if v is not None):
             return False
         # Exact trims only: MG sells bare "Essence" on both the ZS EV and the Windsor.

@@ -106,6 +106,10 @@ ruff check src tests
 
 ## Release notes
 
+### 1.6.2b1 (beta)
+
+- The Hector Tomahawk EV now counts as electric, so it gets battery and charging data. MG's vehicle list doesn't mark it as an EV.
+
 ### 1.6.1
 
 - The charging duration from the newer server stops when the charge ends. The Comet kept counting after that.
