@@ -625,7 +625,9 @@ def test_capabilities_make_no_page_calls_on_the_new_server(mg):
 @pytest.mark.parametrize("engine", ["0", "1", None])
 @pytest.mark.parametrize("names", [{}, {"model": "HECTOR"}, {"series": "Hector"}])
 def test_tomahawk_controls_come_from_its_list_entry(mg, engine, names):
-    mg.new[LIST] = [{"vinList": [tomahawk(engine, **names)]}]
+    car = tomahawk(engine, **names)
+    next(i for i in car["vehicleModelConfiguration"] if i["itemCode"] == "HeatedSeat")["itemValue"] = "1"
+    mg.new[LIST] = [{"vinList": [car]}]
     assert asdict(run(make_client(mg).refresh_capabilities())) == {
         "climate": True, "door_lock": True, "find_my_car": True, "tailgate": True,
         "sunroof": True, "heated_seats": False, "window_param_ids": (9, 10, 11, 12),

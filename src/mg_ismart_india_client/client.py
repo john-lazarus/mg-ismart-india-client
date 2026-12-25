@@ -1267,7 +1267,7 @@ class MgIndiaClient:
             # It has none of the pages below. The flags in its vehicle list are
             # confirmed for the Tomahawk only.
             car = self._new_cars[self.vin]
-            codes = ("S61", "S35", "BOOT", "WINDOW", "HeatedSeat", "T11")
+            codes = ("S61", "S35", "BOOT", "WINDOW", "T11")
             flags = {code: _vehicle_config(car, code) for code in codes}
             self.capabilities = discover_capabilities(
                 [{"configuration": flags}] if is_tomahawk(car) else []
@@ -1632,8 +1632,8 @@ class MgIndiaClient:
             if placeholder and sent["plugged_in"]:
                 kept["plugged_in"] = last("plugged_in")[0] is not False
 
-            if status.odometer_km is not None:
-                measured = min(status.status_time or 0, now)
+            if status.odometer_km is not None and status.status_time is not None:
+                measured = min(status.status_time, now)
                 then = last_level if level is None else level
                 for name, value in sent.items():
                     if name not in kept and (value or name == "plugged_in"):
@@ -1663,6 +1663,7 @@ class MgIndiaClient:
         ``is_saved`` is True and ``status_time`` is None, because the time MG gives
         for it is not reliable. It has fewer fields than :meth:`status`, and no fuel
         level or range for a car that is not electric (MG saves wrong ones).
+        Placeholders are replaced by the last good value, as in :meth:`status`.
 
         :raises MgIndiaApiError: if the newer server does not serve this car or has
             no saved reading. The older server has none.
@@ -1689,7 +1690,7 @@ class MgIndiaClient:
             for key in ("fuelLevelPrc", "fuelRange"):
                 raw["basicVehicleStatus"].pop(key, None)
         status = parse_status(raw, tyre_psi_per_unit=tyre_psi_per_unit(car))
-        return replace(status, is_saved=True, server="new")
+        return self._keep_good(replace(status, is_saved=True, server="new"), car)
 
     async def charge_status(self) -> ChargeStatus:
         """EV charging status.

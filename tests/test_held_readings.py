@@ -3,7 +3,17 @@
 import asyncio
 
 import pytest
-from fake_mg import ASTOR, CHARGE, COMET, LIST, STATUS, FakeMg, make_client
+from fake_mg import (
+    ASTOR,
+    CHARGE,
+    COMET,
+    LIST,
+    SAVED,
+    STATUS,
+    FakeMg,
+    make_client,
+    recorded,
+)
 
 run = asyncio.run
 DAY = 24 * 3600
@@ -247,6 +257,48 @@ def test_comet_ac_check_uses_the_reply_as_sent(mg, server):
     assert (charge.is_plugged_in, charge.soc) == (True, 0.0)
     # And it is not remembered either.
     assert read({}, {**PLACEHOLDER, "chargingGunState": 1}).charge.is_plugged_in is False
+
+
+# --- saved readings ------------------------------------------------------------------
+
+
+def saved(mg, client, **basic):
+    mg.new[SAVED] = [recorded("comet_saved_status", **basic)]
+    status = run(client.saved_status())
+    assert (status.is_saved, status.status_time) == (True, None)
+    return status
+
+
+@pytest.mark.parametrize("mileage, distance", [(50439, 200.0), (50440, 85.0)])
+def test_saved_range_is_held_at_the_same_odometer(mg, mileage, distance):
+    read = reader(mg, "new")
+    read()
+    assert saved(mg, read.client, mileage=mileage, **LOW).range_km == distance
+
+
+def test_saved_battery_level_is_held(mg):
+    read = reader(mg, "new")
+    read()
+    assert saved(mg, read.client, fuelLevelPrc=0).fuel_level == 100
+
+
+def test_a_saved_reading_is_never_the_last_good_one(mg):
+    read = reader(mg, "new")
+    run(read.client.vehicles())
+    # Without the charging reply, whose values would cover for a replaced one.
+    read(include_charge=False)
+    saved(mg, read.client, fuelLevelPrc=60, fuelRange=1300)
+    status = read({"fuelLevelPrc": 0, **LOW}, include_charge=False)
+    assert (status.fuel_level, status.range_km) == (100, 200.0)
+    read = reader(mg, "new")
+    saved(mg, read.client)
+    status = read({"fuelLevelPrc": 0, **LOW}, EMPTY)
+    assert level(status) == (0, None) and ranges(status) == (85.0, 85.0)
+
+
+def test_saved_values_without_an_earlier_reading_stay_as_sent(mg):
+    status = saved(mg, reader(mg, "new").client, fuelLevelPrc=0, **LOW)
+    assert (status.fuel_level, status.range_km) == (0, 85.0)
 
 
 # --- cars and servers ------------------------------------------------------------------
