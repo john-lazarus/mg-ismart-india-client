@@ -7,7 +7,7 @@ from binascii import unhexlify
 from typing import Any
 
 from Crypto.Cipher import AES
-from Crypto.Util.Padding import unpad
+from Crypto.Util.Padding import pad, unpad
 
 
 class MgIndiaApiError(Exception):
@@ -40,14 +40,25 @@ def tap_signature(body: str) -> str:
 
 
 def gateway_signature(
-    path: str, timestamp: str, content_type: str = "application/json"
+    path: str, timestamp: str, content_type: str = "application/json", body: str = ""
 ) -> str:
     part1 = md5_hex(path)
     part2 = md5_hex(part1 + timestamp + "1" + content_type)
     key = md5_hex(part2 + timestamp)
     return hmac.new(
-        key.encode(), (path + timestamp + "1" + content_type).encode(), hashlib.sha256
+        key.encode(),
+        (path + timestamp + "1" + content_type + body).encode(),
+        hashlib.sha256,
     ).hexdigest()
+
+
+def encrypt_gateway_body(
+    body: str, path: str, timestamp: str, content_type: str
+) -> str:
+    """Encrypt a request body; ``path`` is the same string that gets signed."""
+    key = md5_hex(md5_hex(path) + timestamp + "1" + content_type)
+    cipher = AES.new(unhexlify(key), AES.MODE_CBC, unhexlify(md5_hex(timestamp)))
+    return cipher.encrypt(pad(body.encode(), AES.block_size)).hex()
 
 
 def hash_control_pin(pin: str) -> str:

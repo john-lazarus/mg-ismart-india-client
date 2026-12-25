@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from typing import Any
 
@@ -80,6 +80,57 @@ class Vehicle:
         return model in ("excite pro", "exclusive plus") and series in ("zs", "new zs", "zs ev")
 
 
+def is_comet(vehicle: Vehicle | None) -> bool:
+    """True for the MG Comet, by its series code or its name."""
+    return vehicle is not None and (
+        _norm(vehicle.series) == "e230"
+        or bool(re.search(r"\bcomet\b", f"{vehicle.model} {vehicle.series}", re.I))
+    )
+
+
+def _fixed_battery(vehicle: Vehicle) -> tuple[float, float] | None:
+    """(kWh the car always calculates with, real pack kWh) for models that do not
+    measure their battery energy, else ``None``."""
+    if is_comet(vehicle):
+        return 20.6, 17.3
+    if vehicle.is_electric and re.search(
+        r"\bzs\b", f"{vehicle.model} {vehicle.series}", re.I
+    ):
+        year = str(vehicle.model_year or "")
+        return 72.0, 44.5 if year.isdigit() and int(year) <= 2021 else 50.3
+    return None
+
+
+def with_real_energy(charge: ChargeStatus, vehicle: Vehicle | None) -> ChargeStatus:
+    """Replace the made-up battery energy of a Comet or ZS EV with percent x real pack.
+
+    Both report percent x a fixed number instead of a measurement. Only values that
+    match that fixed number within 2% are replaced.
+    """
+    battery = _fixed_battery(vehicle) if vehicle is not None else None
+    if battery is None or not charge.soc:
+        return charge
+    fixed, pack = battery
+
+    def is_fixed(kwh: float) -> bool:
+        return abs(kwh - fixed) <= fixed * 0.02
+
+    share = charge.soc / 100
+    if not is_fixed(charge.battery_energy_kwh / share):
+        return charge
+    total = charge.total_battery_capacity_kwh
+    return replace(
+        charge,
+        battery_energy_kwh=pack * share,
+        last_charge_ending_power_kwh=(
+            None if charge.last_charge_ending_power_kwh is None else pack * share
+        ),
+        total_battery_capacity_kwh=(
+            pack if total is not None and is_fixed(total) else total
+        ),
+    )
+
+
 def _vehicle_config(vehicle: Vehicle, code: str, default: Any = None) -> Any:
     raw = getattr(vehicle, "raw", None)
     if isinstance(raw, dict):
@@ -111,10 +162,9 @@ class Capabilities:
 
 @dataclass(slots=True)
 class Status:
-    """Vehicle state from a TAP status poll.
+    """Vehicle state from a status poll, in the same shape from either MG server.
 
-    Primarily the decoded 195-byte full-status frame (which also carries
-    :attr:`gps`), plus :attr:`charge` when the caller asked
+    Primarily the full status (which also carries :attr:`gps`), plus :attr:`charge` when the caller asked
     :meth:`~mg_ismart_india_client.client.MgIndiaClient.status` to also fetch the
     charging frame (see :attr:`charge`).
     """
@@ -178,7 +228,11 @@ class Status:
     current_journey_id: int | None = None
     current_journey_distance_raw: int | None = None
     # Raw (id, value) pairs from extendedVehicleStatus.vehicleAlerts; meanings unconfirmed.
+    # Only the older server sends them.
     vehicle_alerts: tuple[tuple[int, int], ...] = ()
+    is_saved: bool = False
+    """True when MG's server answered from its last saved reading
+    (:meth:`~mg_ismart_india_client.client.MgIndiaClient.saved_status`), not the car."""
 
     @property
     def is_moving(self) -> bool:
@@ -262,10 +316,14 @@ class ChargeStatus:
 
     A measured BMS figure, not SOC arithmetic, so ``battery_energy_kwh / (soc / 100)``
     recovers the vehicle's usable pack size — useful because the frame reports
-    no capacity of its own (see :attr:`total_battery_capacity_kwh`)."""
+    no capacity of its own (see :attr:`total_battery_capacity_kwh`).
+
+    The Comet and the ZS EV do not measure it. For them the client returns
+    :attr:`soc` times the real pack size (Comet 17.3 kWh; ZS EV 50.3 kWh, or 44.5
+    up to model year 2021)."""
     working_voltage: float | None
-    """Pack voltage, volts, at coarser (2.5 V) resolution than
-    :attr:`charging_voltage`; mirrors it in every captured frame."""
+    """Pack voltage, volts. From the older server it has a coarser (2.5 V)
+    resolution than :attr:`charging_voltage` and mirrors it in every captured frame."""
     working_current: float | None
     """Working current, amperes; identical to :attr:`charging_current` in every
     captured frame (same encoding)."""
@@ -281,8 +339,8 @@ class ChargeStatus:
     that does not move as the charge progresses. Use
     :attr:`charge_time_remaining_min` instead."""
     charge_time_remaining_min: int | None
-    """Estimated minutes until the charge completes; ``None`` when the frame
-    sends its idle sentinel."""
+    """Estimated minutes until the charge completes; ``None`` when the car is not
+    charging or sends no countdown."""
 
     charging_pile_id: str | None
     """Identifier of the charge point, when the vehicle reports one."""

@@ -26,7 +26,7 @@ async with aiohttp.ClientSession() as session:
         phone="9876543210",
         password="your-password",
         vin="YOURVINHERE",
-        pin_hash=hash_control_pin("1234"),
+        pin_hash=hash_control_pin("1234"),  # optional, see below
     )
 
     await client.login()
@@ -45,7 +45,11 @@ async with aiohttp.ClientSession() as session:
 
 `control_heated_seats(passenger=3)` changes one seat and keeps the other at the level in the last status this client read.
 
-Control methods require a configured PIN hash. The raw 4-digit control PIN is not stored by the client.
+Calls go to MG India's newer server first. A car that server can't serve moves to the older one for an hour, and then the newer one is tried again.
+
+Commands need the PIN hash only when the older server has to be used. Without one, that command raises `MgIndiaPinRequired` and nothing is sent. The raw 4-digit control PIN is not stored by the client.
+
+When the car or MG refuses a command, `MgIndiaCommandRefused` carries MG's own words in `reason`. `MgIndiaCommandIndeterminate` means the command was sent but its result is unknown, so check the car before sending it again.
 
 ## Several cars on one account
 
@@ -65,7 +69,7 @@ Calls made outside `for_vehicle()` work as before for a single car set in the co
 
 ## Waiting for a sleeping car
 
-`status()` polls until the car answers, for up to 30 x 1.5 s (45 s) for the status request. A parked car can take longer to wake than one that is awake. Pass `status_timeout` (seconds) to change the status wait:
+`status()` polls until the car answers, for up to 45 s for the status request. A parked car can take longer to wake than one that is awake. Pass `status_timeout` (seconds) to change the status wait:
 
 ```python
 client = MgIndiaClient(session, phone="9876543210", password="your-password", status_timeout=90)
@@ -73,16 +77,19 @@ client = MgIndiaClient(session, phone="9876543210", password="your-password", st
 
 It still returns as soon as the car answers. The charging frame (`status(include_charge=True)`, `charge_status()`) keeps its own 15 s wait, which `status_timeout` does not change.
 
-If the car does not answer within the wait, `status()` raises `MgIndiaVehicleUnreachable`, a subclass of `MgIndiaApiError`, so existing `except MgIndiaApiError` code keeps working.
+If the car does not answer within the wait, or MG says twice that it can't reach the car, `status()` raises `MgIndiaVehicleUnreachable`, a subclass of `MgIndiaApiError`, so existing `except MgIndiaApiError` code keeps working.
+
+`saved_status()` then gives the last reading MG saved, without waking the car. It has `is_saved` set, no `status_time`, fewer fields than `status()`, and no fuel level or range for a car that is not electric. It needs the newer server.
 
 ## Is the car moving?
 
-`Status.is_moving` is True only when the GPS has a usable fix and reports a speed above 0 km/h, and False otherwise (no GPS block, no fix, or no speed).
+`Status.is_moving` is True only when the GPS has a usable fix and reports a speed above 0 km/h, and False otherwise (no GPS block, no fix, or no speed). It is also False when the car reports power and engine off, and for a saved status, which has no speed.
 
 ## Account notes
 
 - Multi-factor login (the SMS code) isn't supported yet. If it's switched on for the account, `login()` raises `MgIndiaMfaRequired`. Switching it off in the MG app's security settings lets the client log in.
-- MG India allows one login session per account. Logging in with the client signs the MG app out on the phone.
+- MG India allows one login session per account on each of its two servers. Logging in with the client signs out an MG app that uses the same account on the same server. Use a secondary account for the client: share the car with it in the MG app and keep your main account on the phone.
+- A refused login is not tried on the other server when MG gives a clear reason (wrong password, locked account, too many attempts, SMS code), because failed logins count against a daily limit.
 
 ## Development
 
@@ -95,6 +102,18 @@ ruff check src tests
 ```
 
 ## Release notes
+
+### 1.5.0
+
+- Uses MG India's newer server first and falls back to the old one. MG seems to be midway through moving, so things may change.
+- Adds the Hector Tomahawk EV.
+- Charging data now works on secondary accounts.
+- Battery Energy is corrected on the ZS EV and Comet.
+- AC won't start on a Comet while it's plugged in, and now says so.
+- The PIN is only needed when the older server has to be used.
+- The last saved reading is available when the car doesn't answer.
+- Shows MG's own reason when a command is refused.
+- Thanks to @townsmcp, whose work on MG's global servers helped with this one.
 
 ### 1.4.1
 

@@ -285,10 +285,9 @@ _ENERGY_FACTOR = 0.1
 # workingVoltage is the pack voltage at 2.5 V resolution (= chargingVoltage / 10
 # in every captured frame).
 _WORKING_VOLTAGE_FACTOR = 2.5
-# chargingTimeLevelPrc sends this when no target/countdown applies (idle, full).
+# chargingTimeLevelPrc sends this when no target/countdown applies. A car that is
+# not charging can send other values too (1023, 2047, 8191), so idle is always None.
 _TIME_LEVEL_NA = 0xFFFF
-# Some cars send this instead while not charging.
-_TIME_LEVEL_IDLE_NA = 0x3FF
 
 
 def _amps(raw: int | None) -> float | None:
@@ -308,12 +307,15 @@ def _scaled(raw: int | None, factor: float) -> float | None:
     return None if raw is None else raw * factor
 
 
-def _decode_charge_app(app: bytes | None) -> ChargeStatus | None:
-    """Decode the application payload of a charging frame, or ``None`` if it
-    isn't one.
+def charge_from_fields(
+    cs: dict[str, Any],
+    status_time: int,
+    working_voltage_factor: float = _WORKING_VOLTAGE_FACTOR,
+) -> ChargeStatus:
+    """Build a :class:`~mg_ismart_india_client.models.ChargeStatus` from the
+    ``RvsChargingStatus`` fields, whichever server they came from.
 
-    Every field the frame carries is mapped onto a documented
-    :class:`~mg_ismart_india_client.models.ChargeStatus` attribute. Values are what
+    Every field is mapped onto a documented attribute. Values are what
     the vehicle actually sent: nothing is derived from other fields, and nothing is
     rounded, so presentation precision stays the caller's decision. Fields with a
     confirmed scale are rescaled into their declared unit; the rest keep the
@@ -321,7 +323,65 @@ def _decode_charge_app(app: bytes | None) -> ChargeStatus | None:
     up in a unit the decoder cannot back up. Current reads ~0 A when idle (small
     housekeeping draw), so callers should still gate current on
     :attr:`~mg_ismart_india_client.models.ChargeStatus.is_charging`.
+
+    :raises KeyError: if a mandatory field is missing.
     """
+    soc = cs.get("powerLevelPrc")
+    time_level = cs.get("chargingTimeLevelPrc")
+    return ChargeStatus(
+        is_charging=cs["chargingState"],
+        is_plugged_in=cs["chargingGunState"],
+        charging_type=cs["chargingType"],
+        charging_electricity_phase=cs.get("chargingElectricityPhase"),
+        soc=(
+            _scaled(soc, _SOC_FACTOR)
+            if soc is not None and 0 <= soc <= 1000 else None
+        ),
+        range_km=cs["fuelRange"] * _RANGE_FACTOR,
+        charging_voltage=cs["chargingVoltage"] * _VOLTAGE_FACTOR,
+        charging_current=_amps(cs["chargingCurrent"]),
+        battery_energy_kwh=cs["realtimePower"] * _ENERGY_FACTOR,
+        working_voltage=_scaled(cs.get("workingVoltage"), working_voltage_factor),
+        working_current=_amps(cs.get("workingCurrent")),
+        charge_time_elapsed_s=cs.get("chargingDuration"),
+        start_time=cs.get("startTime") or None,
+        end_time=cs.get("endTime") or None,
+        charge_time_remaining_min=(
+            None
+            if time_level == _TIME_LEVEL_NA or not cs["chargingState"]
+            else time_level
+        ),
+        charging_pile_id=cs.get("chargingPileID") or None,
+        charging_pile_supplier=cs.get("chargingPileSupplier") or None,
+        odometer_km=cs["mileage"] * _MILEAGE_FACTOR,
+        distance_since_last_charge_km=_scaled(
+            cs.get("mileageSinceLastCharge"), _MILEAGE_FACTOR
+        ),
+        power_usage_since_last_charge_kwh=_scaled(
+            cs.get("powerUsageSinceLastCharge"), _ENERGY_FACTOR
+        ),
+        mileage_of_day_raw=cs.get("mileageOfDay"),
+        power_usage_of_day_raw=cs.get("powerUsageOfDay"),
+        static_energy_consumption_raw=cs.get("staticEnergyConsumption"),
+        total_battery_capacity_kwh=_scaled(
+            cs.get("totalBatteryCapacity"), _ENERGY_FACTOR
+        ),
+        last_charge_ending_power_kwh=_scaled(
+            cs.get("lastChargeEndingPower"), _ENERGY_FACTOR
+        ),
+        fota_lowest_voltage_raw=cs.get("fotaLowestVoltage"),
+        status_time=status_time,
+        extended_data_1=cs.get("extendedData1"),
+        extended_data_2=cs.get("extendedData2"),
+        extended_data_3=cs.get("extendedData3") or None,
+        extended_data_4=cs.get("extendedData4") or None,
+        _raw=cs,
+    )
+
+
+def _decode_charge_app(app: bytes | None) -> ChargeStatus | None:
+    """Decode the application payload of a charging frame, or ``None`` if it
+    isn't one. See :func:`charge_from_fields` for the field mapping."""
     if not app:
         return None
     try:
@@ -334,61 +394,7 @@ def _decode_charge_app(app: bytes | None) -> ChargeStatus | None:
             and codec21().encode("OTARVMVehicleChargingStatusResp", frame) != app
         ):
             return None
-        cs = frame["vehicleChargingStatus"]
-        soc = cs.get("powerLevelPrc")
-        time_level = cs.get("chargingTimeLevelPrc")
-        return ChargeStatus(
-            is_charging=cs["chargingState"],
-            is_plugged_in=cs["chargingGunState"],
-            charging_type=cs["chargingType"],
-            charging_electricity_phase=cs.get("chargingElectricityPhase"),
-            soc=(
-                _scaled(soc, _SOC_FACTOR)
-                if soc is not None and 0 <= soc <= 1000 else None
-            ),
-            range_km=cs["fuelRange"] * _RANGE_FACTOR,
-            charging_voltage=cs["chargingVoltage"] * _VOLTAGE_FACTOR,
-            charging_current=_amps(cs["chargingCurrent"]),
-            battery_energy_kwh=cs["realtimePower"] * _ENERGY_FACTOR,
-            working_voltage=_scaled(cs.get("workingVoltage"), _WORKING_VOLTAGE_FACTOR),
-            working_current=_amps(cs.get("workingCurrent")),
-            charge_time_elapsed_s=cs.get("chargingDuration"),
-            start_time=cs.get("startTime") or None,
-            end_time=cs.get("endTime") or None,
-            charge_time_remaining_min=(
-                None
-                if (
-                    time_level == _TIME_LEVEL_NA
-                    or (time_level == _TIME_LEVEL_IDLE_NA and not cs["chargingState"])
-                )
-                else time_level
-            ),
-            charging_pile_id=cs.get("chargingPileID") or None,
-            charging_pile_supplier=cs.get("chargingPileSupplier") or None,
-            odometer_km=cs["mileage"] * _MILEAGE_FACTOR,
-            distance_since_last_charge_km=_scaled(
-                cs.get("mileageSinceLastCharge"), _MILEAGE_FACTOR
-            ),
-            power_usage_since_last_charge_kwh=_scaled(
-                cs.get("powerUsageSinceLastCharge"), _ENERGY_FACTOR
-            ),
-            mileage_of_day_raw=cs.get("mileageOfDay"),
-            power_usage_of_day_raw=cs.get("powerUsageOfDay"),
-            static_energy_consumption_raw=cs.get("staticEnergyConsumption"),
-            total_battery_capacity_kwh=_scaled(
-                cs.get("totalBatteryCapacity"), _ENERGY_FACTOR
-            ),
-            last_charge_ending_power_kwh=_scaled(
-                cs.get("lastChargeEndingPower"), _ENERGY_FACTOR
-            ),
-            fota_lowest_voltage_raw=cs.get("fotaLowestVoltage"),
-            status_time=frame["statusTime"],
-            extended_data_1=cs.get("extendedData1"),
-            extended_data_2=cs.get("extendedData2"),
-            extended_data_3=cs.get("extendedData3") or None,
-            extended_data_4=cs.get("extendedData4") or None,
-            _raw=cs,
-        )
+        return charge_from_fields(frame["vehicleChargingStatus"], frame["statusTime"])
     except (KeyError, ValueError, TypeError, IndexError, asn1tools.Error):
         # Not the charging frame: wrong ASN.1 type, a payload that fails to decode
         # against this schema (asn1tools.Error), or a missing mandatory field.

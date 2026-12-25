@@ -29,6 +29,8 @@ from mg_ismart_india_client.tap import (
     decode_charge_status,
 )
 
+pytestmark = pytest.mark.usefixtures("old_server")
+
 # SOC 70%, 223 km, 382 V, ~5 A, actively charging
 CHARGING_70 = (
     "100C721750000000000000000000000000000000000F0F983060C183060C183060C183"

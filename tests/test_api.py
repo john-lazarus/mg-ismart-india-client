@@ -33,6 +33,8 @@ from mg_ismart_india_client.tap import (
     encode_status_request,
 )
 
+pytestmark = pytest.mark.usefixtures("old_server")
+
 
 def _v11_login_frame(fields: dict) -> str:
     """Build a TAP login response the way decode_login_response reads it:

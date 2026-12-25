@@ -22,6 +22,8 @@ from mg_ismart_india_client.tap import (
     encode_control_request,
 )
 
+pytestmark = pytest.mark.usefixtures("old_server")
+
 
 def test_actual_optional_lock_and_nonempty_parameter_asn1():
     for params in ([], [(19, b'\x03'), (255, b'\x00')]):

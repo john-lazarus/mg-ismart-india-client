@@ -1,8 +1,10 @@
 from .client import ChargingStatusUnavailable as ChargingStatusUnavailable
 from .client import MgIndiaClient as MgIndiaClient
 from .client import MgIndiaCommandIndeterminate as MgIndiaCommandIndeterminate
+from .client import MgIndiaCommandRefused as MgIndiaCommandRefused
 from .client import MgIndiaLoginRejected as MgIndiaLoginRejected
 from .client import MgIndiaMfaRequired as MgIndiaMfaRequired
+from .client import MgIndiaPinRequired as MgIndiaPinRequired
 from .client import MgIndiaServerError as MgIndiaServerError
 from .client import MgIndiaVehicleUnreachable as MgIndiaVehicleUnreachable
 from .client import parse_gps_position as parse_gps_position

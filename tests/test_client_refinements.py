@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from mg_ismart_india_client import MgIndiaClient
+
+pytestmark = pytest.mark.usefixtures("old_server")
 
 
 class _Response:

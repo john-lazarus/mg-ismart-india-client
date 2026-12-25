@@ -1,0 +1,317 @@
+"""Commands: which server gets them, how often, and what a doubtful outcome does."""
+
+import asyncio
+import base64
+
+import pytest
+from fake_mg import (
+    ASTOR,
+    CHARGE,
+    COMET,
+    CONTROL,
+    DONE,
+    LIST,
+    LOGIN,
+    PENDING,
+    PHONE,
+    STATUS,
+    TOKEN,
+    FakeMg,
+    Http,
+    make_client,
+    no_connection,
+    recorded,
+)
+
+from mg_ismart_india_client import (
+    MgIndiaApiError,
+    MgIndiaCommandIndeterminate,
+    MgIndiaCommandRefused,
+    MgIndiaPinRequired,
+    MgIndiaServerError,
+    MgIndiaVehicleUnreachable,
+)
+
+run = asyncio.run
+
+
+@pytest.fixture
+def mg(monkeypatch):
+    return FakeMg(monkeypatch)
+
+
+def result(status, **more):
+    return {"rvcReqSts": base64.b64encode(bytes([status])).decode(), **more}
+
+
+# Every way a command can end without a clear answer. The first group may or may not
+# have reached MG, in the second MG had accepted the command.
+UNCLEAR = {
+    "timeout": [TimeoutError()],
+    "http 502": [Http(502)],
+    "unreadable": [Http(200, "<html>")],
+    "no cursor": [{}],
+    "unknown code": [(5, "Odd")],
+    "late timeout": [PENDING, TimeoutError(), TimeoutError()],
+    "late http 500": [PENDING, Http(500), no_connection()],
+    "late code 4": [PENDING, (4, "x")],
+    "late code 6": [PENDING, (6, "x")],
+    "late sign-out": [PENDING, (401, "x")],
+    "never done": [PENDING] + [result(1)] * 20,
+}
+# Failures before MG accepted it, with the number of times it was offered.
+NOT_ACCEPTED = {
+    "code 6": ([(6, "Service unavailable")], 1),
+    "http 404": ([Http(404)] * 2, 2),
+    "no connection": ([no_connection(), no_connection()], 2),
+}
+
+
+def test_command_needs_no_pin_and_is_sent_once(mg):
+    mg.new[CONTROL] = [PENDING, PENDING, DONE]
+    run(make_client(mg, ASTOR, pin=False).control_door_lock(False))
+    polls = [call for call in mg.calls if call[0] == CONTROL]
+    assert [event_id for _, event_id, _ in polls] == ["0", "ev3", "ev4"]
+    body = polls[0][2]
+    assert body["rvcReqType"] == "2" and len(body["vin"]) == 64
+    sent = [(p["paramId"], base64.b64decode(p["paramValue"])) for p in body["rvcParams"]]
+    assert sent == [(4, b"\0"), (5, b"\0"), (6, b"\0"), (7, b"\3"), (255, b"\0")]
+    assert mg.commands_sent == 1 and mg.count(STATUS) == 0 and mg.old_calls == []
+
+
+@pytest.mark.parametrize(
+    "command, kind, params",
+    [
+        (lambda c: c.control_door_lock(True), "1", None),
+        (lambda c: c.control_climate(True), "6", [(19, 3), (20, 3), (255, 0)]),
+        (lambda c: c.control_climate(False), "6", [(19, 0), (20, 0), (255, 0)]),
+        (lambda c: c.find_my_car(), "0", [(1, 1), (2, 1), (3, 1), (255, 0)]),
+        (lambda c: c.release_tailgate(), "2", [(4, 0), (5, 0), (6, 0), (7, 2), (255, 0)]),
+        (lambda c: c.control_windows(True, (9,)), "3", [(8, 0), (9, 1), (10, 0), (11, 0), (12, 0), (13, 3)]),
+        (lambda c: c.control_sunroof(True), "3", [(8, 1), (9, 0), (10, 0), (11, 0), (12, 0), (13, 3)]),
+        (lambda c: c.control_heated_seats(1, 2), "5", [(17, 1), (18, 2), (255, 0)]),
+    ],
+)
+def test_same_types_and_parameters_as_the_old_server(mg, command, kind, params):
+    mg.new[CONTROL] = [{"rvcReqSts": 2}]
+    run(command(make_client(mg, ASTOR, pin=False)))
+    ((_, _, body),) = [call for call in mg.calls if call[0] == CONTROL]
+    sent = body["rvcParams"] and [
+        (p["paramId"], base64.b64decode(p["paramValue"])[0]) for p in body["rvcParams"]
+    ]
+    assert (body["rvcReqType"], sent) == (kind, params)
+
+
+@pytest.mark.parametrize("first", [[], [PENDING]])
+def test_refusal_carries_the_reason_and_is_final(mg, first):
+    mg.new[CONTROL] = [*first, (8, f"Vehicle not locked {PHONE} {TOKEN}")]
+    with pytest.raises(MgIndiaCommandRefused) as err:
+        run(make_client(mg, ASTOR).control_door_lock(True))
+    assert isinstance(err.value, MgIndiaServerError)
+    assert (err.value.code, str(err.value)) == (8, "Door lock was refused")
+    assert err.value.reason == "Vehicle not locked [redacted] [redacted]"
+    assert mg.commands_sent == 1 and mg.count(STATUS) == 0 and mg.old_calls == []
+
+
+def test_failure_status_is_a_refusal(mg):
+    mg.new[CONTROL] = [PENDING, result(3, failureType=7)]
+    with pytest.raises(MgIndiaCommandRefused) as err:
+        run(make_client(mg, ASTOR).release_tailgate())
+    assert (err.value.code, err.value.failure_type, err.value.reason) == (3, 7, None)
+    assert mg.commands_sent == 1 and mg.old_calls == []
+
+
+def test_car_not_reached_is_not_sent_again(mg):
+    mg.new[CONTROL] = [(4, "try later")]
+    with pytest.raises(MgIndiaVehicleUnreachable):
+        run(make_client(mg, ASTOR).control_door_lock(True))
+    assert mg.commands_sent == 1 and mg.count(STATUS) == 0 and mg.old_calls == []
+
+
+def test_signed_out_before_accepting_is_repeated_once(mg):
+    mg.new[CONTROL] = [(401, "x"), DONE]
+    client = make_client(mg, ASTOR)
+    run(client.find_my_car())
+    assert mg.commands_sent == 2 and mg.count(LOGIN) == 2
+    mg.new[CONTROL] = [(401, "x"), (401, "x")]
+    with pytest.raises(MgIndiaApiError, match="remains invalid"):
+        run(client.find_my_car())
+    assert mg.commands_sent == 4 and mg.old_calls == []
+
+
+@pytest.mark.parametrize("why", UNCLEAR)
+def test_unclear_outcome_with_the_target_reached_is_success(mg, why):
+    mg.new[CONTROL] = list(UNCLEAR[why])
+    mg.new[STATUS] = [mg.fresh("astor_live_status", lockStatus=0)]
+    run(make_client(mg, ASTOR).control_door_lock(False))
+    mg.new[CONTROL] = list(UNCLEAR[why])
+    mg.new[STATUS] = [mg.fresh("astor_live_status", remoteClimateStatus=2)]
+    run(make_client(mg, ASTOR).control_climate(True))
+    assert mg.commands_sent == 2 and mg.count(STATUS) == 2 and mg.old_calls == []
+
+
+@pytest.mark.parametrize("why", UNCLEAR)
+def test_unclear_outcome_proven_undone_goes_to_the_old_server(mg, why):
+    mg.new[CONTROL] = list(UNCLEAR[why])
+    mg.new[STATUS] = [mg.fresh("astor_live_status", lockStatus=1)]
+    client = make_client(mg, ASTOR)
+    run(client.control_door_lock(False))
+    assert mg.commands_sent == 1
+    assert mg.old_calls == ["login", "pin", "command 2"]
+    # The newer server did answer the status, so the car stays there.
+    mg.new[STATUS] = [mg.fresh("astor_live_status")]
+    assert run(client.status()).fuel_level == 25
+
+
+@pytest.mark.parametrize(
+    "reading",
+    [
+        lambda mg: [recorded("astor_live_status", lockStatus=1)],  # older than the command
+        lambda mg: [recorded("astor_live_status", lockStatus=0)],
+        lambda mg: [mg.fresh("astor_live_status", lockStatus=-128)],
+        lambda mg: [(4, "x"), (4, "x")],
+        lambda mg: [(8, "busy")],
+    ],
+)
+def test_unclear_outcome_without_proof_is_never_resent(mg, reading):
+    mg.new[CONTROL] = [TimeoutError()]
+    mg.new[STATUS] = reading(mg)
+    with pytest.raises(MgIndiaCommandIndeterminate):
+        run(make_client(mg, ASTOR).control_door_lock(False))
+    assert mg.commands_sent == 1 and mg.old_calls == []
+
+
+@pytest.mark.parametrize("why", UNCLEAR)
+def test_other_commands_stay_unclear(mg, why):
+    mg.new[CONTROL] = list(UNCLEAR[why])
+    with pytest.raises(MgIndiaCommandIndeterminate) as err:
+        run(make_client(mg, ASTOR).release_tailgate())
+    if why == "unknown code":
+        assert err.value.__cause__.reason == "Odd"
+    assert mg.commands_sent == 1 and mg.count(STATUS) == 0 and mg.old_calls == []
+
+
+@pytest.mark.parametrize("why", NOT_ACCEPTED)
+def test_not_accepted_goes_to_the_old_server_with_the_pin(mg, why):
+    replies, offered = NOT_ACCEPTED[why]
+    mg.new[CONTROL] = list(replies)
+    client = make_client(mg, ASTOR)
+    run(client.find_my_car())
+    assert mg.commands_sent == offered
+    assert mg.old_calls == ["login", "pin", "command 0"]
+    run(client.find_my_car())  # and stays there for the hour
+    assert mg.commands_sent == offered and mg.old_calls[3:] == ["pin", "command 0"]
+
+
+@pytest.mark.parametrize("why", NOT_ACCEPTED)
+def test_old_server_without_a_pin_sends_nothing(mg, why):
+    mg.new[CONTROL] = list(NOT_ACCEPTED[why][0])
+    client = make_client(mg, ASTOR, pin=False)
+    for _ in range(2):
+        for command in (client.control_door_lock(True), client.control_climate(False)):
+            with pytest.raises(MgIndiaPinRequired):
+                run(command)
+    assert mg.old_calls == [] and mg.count(STATUS) == 0
+
+
+def test_second_try_of_an_unsent_command_can_get_lost_too(mg):
+    mg.new[CONTROL] = [no_connection(), TimeoutError()]
+    with pytest.raises(MgIndiaCommandIndeterminate):
+        run(make_client(mg, ASTOR).find_my_car())
+    assert mg.old_calls == []
+
+
+def test_login_lost_during_a_command_goes_to_the_old_server(mg):
+    mg.new[CONTROL] = [(401, "x")]
+    mg.new[LOGIN][1:] = [Http(503), Http(503)]
+    run(make_client(mg, ASTOR).find_my_car())
+    assert mg.commands_sent == 1 and mg.old_calls == ["login", "pin", "command 0"]
+
+
+@pytest.mark.parametrize(
+    "replies, error",
+    [
+        ([(8, "No")], MgIndiaCommandRefused),
+        ([(4, "x")], MgIndiaVehicleUnreachable),
+        ([TimeoutError()], MgIndiaCommandIndeterminate),
+    ],
+)
+def test_climate_off_checks_the_status_before_failing(mg, replies, error):
+    client = make_client(mg, ASTOR)
+    mg.new[CONTROL] = list(replies)
+    mg.new[STATUS] = [mg.fresh("astor_live_status", remoteClimateStatus=0)]
+    run(client.control_climate(False))
+    mg.new[CONTROL] = list(replies)
+    mg.new[STATUS] = [(4, "x"), (4, "x")]
+    with pytest.raises(error):
+        run(client.control_climate(False))
+    if error is not MgIndiaCommandIndeterminate:
+        mg.new[CONTROL] = list(replies)
+        mg.new[STATUS] = [mg.fresh("astor_live_status", remoteClimateStatus=2)]
+        with pytest.raises(error):
+            run(client.control_climate(False))
+    assert mg.old_calls == []
+
+
+def test_climate_off_checks_the_status_on_the_old_server_too(mg):
+    mg.new[LIST] = [(6, "x")]
+    mg.old_results = [b"\x03", b"\x03"]
+    client = make_client(mg, ASTOR)
+    run(client.control_climate(False))
+    assert mg.old_calls == ["login", "pin", "command 6", "status"]
+    mg.old_state = {"remoteClimateStatus": 2}
+    with pytest.raises(MgIndiaServerError) as err:
+        run(client.control_climate(False))
+    assert err.value.code == 3 and len(mg.old_commands) == 2
+
+
+# --- the Comet's AC --------------------------------------------------------------
+
+
+def test_comet_plugged_in_sends_nothing(mg):
+    mg.new[CHARGE] = [recorded("comet_charging_status", chargingGunState=1)]
+    client = make_client(mg)
+    with pytest.raises(MgIndiaCommandRefused) as err:
+        run(client.control_climate(True))
+    assert str(err.value) == err.value.reason == "The Comet can't run its AC while it's plugged in."
+    assert mg.commands_sent == 0 and mg.old_calls == []
+
+    mg.now += 60
+    mg.new[LIST], mg.old_charge = [(6, "x")], {"chargingGunState": True}
+    client = make_client(mg)
+    run(client.vehicles())
+    with pytest.raises(MgIndiaCommandRefused, match="plugged in"):
+        run(client.control_climate(True))
+    assert mg.old_commands == []
+
+
+@pytest.mark.parametrize("charge", [[recorded("comet_charging_status")], [(4, "x"), (4, "x")]])
+def test_comet_ac_on_is_checked_afterwards(mg, charge):
+    client = make_client(mg)
+    mg.new[CHARGE], mg.new[CONTROL] = list(charge), [DONE]
+    mg.new[STATUS] = [mg.fresh("comet_live_status", remoteClimateStatus=2)]
+    run(client.control_climate(True))
+    mg.new[CHARGE], mg.new[CONTROL] = list(charge), [DONE]
+    mg.new[STATUS] = [mg.fresh("comet_live_status")]
+    with pytest.raises(MgIndiaCommandRefused) as err:
+        run(client.control_climate(True))
+    assert str(err.value) == "MG accepted the command but the AC didn't start."
+    # no fresh status, nothing to complain about
+    for replies in ([recorded("comet_live_status")], [(4, "x"), (4, "x")]):
+        mg.new[CHARGE], mg.new[CONTROL], mg.new[STATUS] = list(charge), [DONE], replies
+        run(client.control_climate(True))
+    assert mg.commands_sent == 4 and mg.old_calls == []
+
+
+def test_comet_ac_proven_by_the_first_check_is_not_read_twice(mg):
+    mg.new[CHARGE], mg.new[CONTROL] = [recorded("comet_charging_status")], [TimeoutError()]
+    mg.new[STATUS] = [mg.fresh("comet_live_status", remoteClimateStatus=3)]
+    run(make_client(mg).control_climate(True))
+    assert mg.count(STATUS) == 1
+
+
+def test_other_cars_and_comet_ac_off_are_not_checked(mg):
+    mg.new[CONTROL] = [DONE, DONE]
+    run(make_client(mg, ASTOR).control_climate(True))
+    run(make_client(mg, COMET).control_climate(False))
+    assert mg.commands_sent == 2 and mg.count(CHARGE) == mg.count(STATUS) == 0
