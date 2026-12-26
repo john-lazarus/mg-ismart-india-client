@@ -93,6 +93,17 @@ NEW_POLL_DELAY = 3.0
 # the newer one does not have the account or the car, and when it was only down.
 OLD_SERVER_SECONDS = 60 * 60
 OUTAGE_SECONDS = 5 * 60
+# Windows and the sunroof take a while to move, so an unclear command on them is
+# checked again for about this long.
+MOVE_CHECK_SECONDS = 30.0
+MOVE_CHECK_DELAY = 5.0
+# The status field of each window a command can name.
+WINDOW_FIELDS = {
+    9: "driver_window_open",
+    10: "passenger_window_open",
+    11: "rear_left_window_open",
+    12: "rear_right_window_open",
+}
 # The Comet's AC can take a moment to show up in the status.
 COMET_CHECK_DELAY = 10.0
 # How long the last good reading of a parked car may stand in for a wrong one.
@@ -1069,7 +1080,9 @@ class MgIndiaClient:
                     err, (MgIndiaVehicleUnreachable, UseOldServer)
                 ):
                     raise
-                raise MgIndiaCommandIndeterminate(unclear) from err
+                raise MgIndiaCommandIndeterminate(
+                    f"{unclear} (MG code {reply.code})"
+                ) from err
             result = reply.data if isinstance(reply.data, dict) else {}
             status = _command_byte(result.get("rvcReqSts"))
             if status == 2:
@@ -1871,13 +1884,16 @@ class MgIndiaClient:
         raise MgIndiaCommandIndeterminate(f"{name} did not complete")
 
     async def _reached(
-        self, target: tuple[str, bool], vin: str | None, since: float | None = None
+        self,
+        target: tuple[str | tuple[str, ...], bool],
+        vin: str | None,
+        since: float | None = None,
     ) -> bool | None:
         """Whether a fresh status of ``vin`` shows the wanted state, or None if it
         proves nothing.
 
-        ``target`` is a :class:`Status` field and its wanted value. A reading counts
-        as a success when it is newer than ``since`` (default: this check), and as a
+        ``target`` is a :class:`Status` field, or several, and the value wanted of
+        each. A reading counts as a success when it is newer than ``since`` (default: this check), and as a
         failure only when it is newer than this check.
         """
         if self.vin != vin:
@@ -1887,10 +1903,19 @@ class MgIndiaClient:
             status = await self.status()
         except _READ_ERRORS:
             return None
-        measured, state = status.status_time, getattr(status, target[0])
-        if self.vin != vin or measured is None or measured > time.time() or state is None:
+        names = (target[0],) if isinstance(target[0], str) else target[0]
+        measured = status.status_time
+        states = [getattr(status, name) for name in names]
+        if self.vin != vin or measured is None or measured > time.time() or None in states:
             return None
-        if state == target[1]:
+        # parse_status reads some open driver windows as closed. That is no proof.
+        if (
+            "driver_window_open" in names
+            and status.driver_window_open is False
+            and status.raw.get("basicVehicleStatus", status.raw).get("driverWindow")
+        ):
+            return None
+        if all(state == target[1] for state in states):
             return True if measured > (since or started) else None
         return False if measured > started else None
 
@@ -1899,8 +1924,9 @@ class MgIndiaClient:
         name: str,
         typ: int,
         params: list[tuple[int, bytes]],
-        target: tuple[str, bool] | None = None,
+        target: tuple[str | tuple[str, ...], bool] | None = None,
         *,
+        check_seconds: float = 0,
         check_any_error: bool = False,
         vin: str | None = None,
     ) -> bool:
@@ -1909,7 +1935,8 @@ class MgIndiaClient:
         It goes on to the older server only when the newer one surely did not accept
         it; a command that may have reached MG is never sent again. After an unclear
         outcome (or any error, with ``check_any_error``) a fresh status with the
-        ``target`` state counts as success. Nothing is sent if the bound car is no
+        ``target`` state counts as success; it is looked for again for up to
+        ``check_seconds``. Nothing is sent if the bound car is no
         longer ``vin`` (default: the car bound now).
 
         :returns: True if a status already proved the target state.
@@ -1937,12 +1964,16 @@ class MgIndiaClient:
         except MgIndiaPinRequired:
             raise  # nothing was sent
         except _READ_ERRORS as err:
-            if (
-                target
-                and (check_any_error or isinstance(err, MgIndiaCommandIndeterminate))
-                and await self._reached(target, vin, sent_at)
+            if target and (
+                check_any_error or isinstance(err, MgIndiaCommandIndeterminate)
             ):
-                return True
+                deadline = check_seconds and time.monotonic() + check_seconds
+                while True:
+                    if await self._reached(target, vin, sent_at):
+                        return True
+                    if not deadline or time.monotonic() + MOVE_CHECK_DELAY > deadline:
+                        break
+                    await asyncio.sleep(MOVE_CHECK_DELAY)
             raise err from err.__cause__
 
     async def control_climate(self, on: bool) -> None:
@@ -2013,7 +2044,15 @@ class MgIndiaClient:
             for param_id in (8, 9, 10, 11, 12)
         ]
         params.append((13, b"\x03" if open_windows else b"\x00"))
-        await self._command("Windows", 3, params)
+        fields = tuple(WINDOW_FIELDS[i] for i in sorted(selected) if i in WINDOW_FIELDS)
+        await self._command(
+            "Windows",
+            3,
+            params,
+            # A window that cannot be read back leaves nothing to prove.
+            (fields, bool(open_windows)) if len(fields) == len(selected) else None,
+            check_seconds=MOVE_CHECK_SECONDS,
+        )
 
     async def control_sunroof(self, open_sunroof: bool) -> None:
         await self._command(
@@ -2027,6 +2066,8 @@ class MgIndiaClient:
                 (12, b"\x00"),
                 (13, b"\x03" if open_sunroof else b"\x00"),
             ],
+            ("sunroof_open", bool(open_sunroof)),
+            check_seconds=MOVE_CHECK_SECONDS,
         )
 
     async def control_heated_seats(

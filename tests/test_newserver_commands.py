@@ -418,3 +418,76 @@ def test_the_previous_car_is_not_mistaken_for_the_bound_one(mg):
     mg.new[CONTROL] = [DONE]
     run(client.control_climate(True))  # no plug check and no status: not a Comet
     assert mg.commands_sent == 1 and mg.count(CHARGE) == mg.count(STATUS) == 0
+
+
+# --- windows and sunroof are read back ---------------------------------------------
+
+WINDOWS = ("driverWindow", "passengerWindow", "rearLeftWindow", "rearRightWindow")
+ALL = (9, 10, 11, 12)
+
+
+def windows(mg, value, **more):
+    return mg.fresh("astor_live_status", **{**dict.fromkeys(WINDOWS, value), **more})
+
+
+def lost(mg):
+    """MG accepts the command and then answers the result poll with an error."""
+    mg.new[CONTROL] = [PENDING, (6, "x")]
+
+
+@pytest.mark.parametrize("opened", [True, False])
+@pytest.mark.parametrize(
+    "command, moved",
+    [
+        (lambda c, o: c.control_windows(o, ALL), lambda mg, v: windows(mg, v)),
+        (lambda c, o: c.control_sunroof(o), lambda mg, v: mg.fresh("astor_live_status", sunroofStatus=v)),
+    ],
+)
+def test_proven_by_a_later_look(mg, opened, command, moved):
+    lost(mg)
+    mg.new[STATUS] = [moved(mg, int(not opened)), moved(mg, int(opened))]
+    run(command(make_client(mg, ASTOR), opened))
+    assert mg.commands_sent == 1 and mg.count(STATUS) == 2 and mg.old_calls == []
+
+
+@pytest.mark.parametrize(
+    "command, seen",
+    [
+        (lambda c: c.control_windows(True, ALL), {"rearRightWindow": 0}),
+        (lambda c: c.control_windows(True, ALL), {"rearRightWindow": -128}),
+        (lambda c: c.control_windows(False, ALL), {**dict.fromkeys(WINDOWS, 0), "rearLeftWindow": -128}),
+        # An open driver window of a locked, closed car is read as closed.
+        (lambda c: c.control_windows(False, ALL), {**dict.fromkeys(WINDOWS, 0), "driverWindow": 1, "lockStatus": 1}),
+        (lambda c: c.control_sunroof(True), {"sunroofStatus": 0}),
+    ],
+)
+def test_unproven_stays_unknown(mg, command, seen):
+    lost(mg)
+    shut = dict.fromkeys(("driverDoor", "passengerDoor", "rearLeftDoor", "rearRightDoor", "bootStatus", "bonnetStatus"), 0)
+    mg.new[STATUS] = [windows(mg, 1, **{**shut, **seen})] * 20
+    client = make_client(mg, ASTOR)
+    with pytest.raises(MgIndiaCommandIndeterminate, match="completion is unknown"):
+        run(command(client))
+    assert mg.commands_sent == 1 and 1 < mg.count(STATUS) <= 12 and mg.old_calls == []
+
+
+def test_only_the_commanded_windows_count(mg):
+    lost(mg)
+    mg.new[STATUS] = [windows(mg, 0, driverWindow=1, lockStatus=0)]
+    run(make_client(mg, ASTOR).control_windows(True, (9,)))
+
+
+def test_the_lock_still_looks_once(mg):
+    lost(mg)
+    mg.new[STATUS] = [mg.fresh("astor_live_status", lockStatus=0)]
+    with pytest.raises(MgIndiaCommandIndeterminate):
+        run(make_client(mg, ASTOR).control_door_lock(True))
+    assert mg.count(STATUS) == 1
+
+
+@pytest.mark.parametrize("replies", [[PENDING, (5, f"Odd {TOKEN}")], [(5, "Odd")]])
+def test_unknown_completion_names_mg_code(mg, replies):
+    mg.new[CONTROL] = replies
+    with pytest.raises(MgIndiaCommandIndeterminate) as err:
+        run(make_client(mg, ASTOR).release_tailgate())
+    assert str(err.value) == "Tailgate completion is unknown (MG code 5)"
