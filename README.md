@@ -106,6 +106,16 @@ ruff check src tests
 
 ## Release notes
 
+### 1.6.2b3 (beta)
+
+- A window or sunroof command that ends without a clear answer is checked against the car, and counts as done when the car shows it. An unknown completion now names MG's code when there is one.
+- No more 136 hours of charge time remaining just after a charge starts.
+- A 0% battery level from MG's newer server is replaced by the right one when the reply carries it.
+- The tailgate is not reported as available on a car that lists no control for it.
+- The Comet's speed was ten times too low.
+- A wrong or missing range right after a drive is replaced by the last good one, lowered with the battery level, for up to an hour.
+- A battery energy of 0 above 5 % is replaced by the last good value, or is None without one.
+
 ### 1.6.2b2 (beta)
 
 - Keeps the last good battery level and range when a parked car sends a wrong one.
