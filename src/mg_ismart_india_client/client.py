@@ -409,7 +409,10 @@ def discover_capabilities(payloads: list[dict[str, Any]]) -> Capabilities:
         climate=enabled(cfg.get("T11")) or 2 in feature_ids,
         door_lock=remote,
         find_my_car=remote,
-        tailgate=remote and enabled(cfg.get("BOOT")),
+        # A car can list BOOT and still have no tailgate control.
+        tailgate=remote
+        and enabled(cfg.get("BOOT"))
+        and (cfg.get("CTRLBOOT") is None or enabled(cfg["CTRLBOOT"])),
         sunroof=remote and enabled(cfg.get("S35")),
         heated_seats=remote and enabled(cfg.get("HeatedSeat")),
         window_param_ids=windows if remote else (),
@@ -1280,7 +1283,7 @@ class MgIndiaClient:
             # It has none of the pages below. The flags in its vehicle list are
             # confirmed for the Tomahawk only.
             car = self._new_cars[self.vin]
-            codes = ("S61", "S35", "BOOT", "WINDOW", "T11")
+            codes = ("S61", "S35", "BOOT", "CTRLBOOT", "WINDOW", "T11")
             flags = {code: _vehicle_config(car, code) for code in codes}
             self.capabilities = discover_capabilities(
                 [{"configuration": flags}] if is_tomahawk(car) else []

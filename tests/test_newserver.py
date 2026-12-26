@@ -35,7 +35,7 @@ from mg_ismart_india_client import (
     MgIndiaVehicleUnreachable,
     Vehicle,
 )
-from mg_ismart_india_client.client import tyre_psi_per_unit
+from mg_ismart_india_client.client import discover_capabilities, tyre_psi_per_unit
 from mg_ismart_india_client.crypto import encrypt_gateway_body, gateway_signature
 from mg_ismart_india_client.models import with_real_energy
 from mg_ismart_india_client.newserver import old_charge
@@ -882,3 +882,15 @@ def test_battery_energy_edges(mg):
     assert with_real_energy(charge, None) is charge
     astor = Vehicle("v", "New ZS", model="ASTOR", series="New ZS")
     assert with_real_energy(replace(charge, battery_energy_kwh=72.0), astor).battery_energy_kwh == 72.0
+
+
+@pytest.mark.parametrize("flag, tailgate", [("0", False), ("1", True), (None, True)])
+def test_tailgate_follows_ctrlboot(mg, flag, tailgate):
+    car = tomahawk()
+    if flag is not None:
+        car["vehicleModelConfiguration"].append({"itemCode": "CTRLBOOT", "itemValue": flag})
+    mg.new[LIST] = [{"vinList": [car]}]
+    assert run(make_client(mg).refresh_capabilities()).tailgate is tailgate
+    # The older server's configuration blocks.
+    flags = {"S61": "1", "BOOT": "1", **({} if flag is None else {"CTRLBOOT": flag})}
+    assert discover_capabilities([{"configuration": flags}]).tailgate is tailgate
