@@ -1612,6 +1612,18 @@ class MgIndiaClient:
                 )
             kept: dict[str, Any] = {}
 
+            # The newer server can send a level of 0 and the right one in a spare field.
+            if charge is not None and charge.soc == 0:
+                spare = status.raw.get("basicVehicleStatus", status.raw).get("extendedData1")
+                fuel = status.fuel_level
+                if (
+                    type(spare) is int
+                    and 1 <= spare <= 100
+                    and fuel is not None
+                    and abs(spare - fuel) <= 3
+                ):
+                    sent["soc"] = float(spare)
+
             last_level = last("soc", "fuel_level")[0]
             level = max(
                 (v for v in (sent.get("soc"), status.fuel_level) if v is not None),

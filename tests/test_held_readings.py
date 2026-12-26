@@ -368,3 +368,38 @@ def test_energy_of_a_zs_ev_uses_the_held_percentage(mg, server):
         status = read({"fuelLevelPrc": 78}, {"powerLevelPrc": soc, "realtimePower": 563})
         assert status.charge.soc == pytest.approx(percent)
         assert status.charge.battery_energy_kwh == pytest.approx(39.33, abs=0.01)
+
+
+@pytest.mark.parametrize(
+    "fuel, soc, spare, expected",
+    [
+        (85, 0, 86, (85, 86.0)),
+        (20, 0, 85, (20, 20.0)),  # too far from the other level
+        (0, 0, 0, (0, 0.0)),
+        (85, None, 86, (85, 85.0)),  # no level is not a level of 0
+        (85, 855, 86, (85, 85.5)),  # a real level stays
+    ],
+)
+def test_level_0_takes_the_spare_level(mg, server, fuel, soc, spare, expected):
+    if soc is None:  # not sent; the older server: out of range
+        soc = -128 if server == "new" else 2000
+    basic = {"fuelLevelPrc": fuel, "extendedData1": spare}
+    assert level(reader(mg, server)(basic, {"powerLevelPrc": soc})) == expected
+
+
+def test_level_0_of_a_parked_car_with_a_spare_level(mg):
+    charge = {
+        "powerLevelPrc": 0, "realtimePower": 591, "chargingState": 0, "chargingGunState": 0,
+        "chargingVoltage": 1704, "chargingCurrent": 20000, "chargingType": 81,
+        "fuelRangeElec": 4210, "mileage": 2504, "mileageOfDay": 598,
+        "chargingTimeLevelPrc": 8191,
+    }  # fmt: skip
+    status = reader(mg, "new")({"fuelLevelPrc": 85, "extendedData1": 86}, charge)
+    assert level(status) == (85, 86.0)
+
+
+def test_a_spare_level_in_the_charging_reply_is_not_used(mg):
+    # The recorded status reply has its own spare level, so set one too far away.
+    basic = {"fuelLevelPrc": 85, "extendedData1": 0}
+    status = reader(mg, "new")(basic, {"powerLevelPrc": 0, "extendedData1": 86})
+    assert level(status) == (85, 85.0)
