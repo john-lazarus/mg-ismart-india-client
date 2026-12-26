@@ -25,6 +25,7 @@ from mg_ismart_india_client import (
 )
 from mg_ismart_india_client.tap import (
     _decode_v21,
+    charge_from_fields,
     codec21,
     decode_charge_status,
 )
@@ -644,3 +645,18 @@ def test_charge_refusal_still_surfaces_where_it_must(monkeypatch):
             status_frames=list(ok),
             charge_frames=[({"result": 2}, None), ({"result": 2}, None)],
         )
+
+
+@pytest.mark.parametrize(
+    "level, charging, expected",
+    [(8191, True, None), (8191, False, None), (1023, True, 1023), (2047, True, 2047)],
+)
+def test_8191_minutes_means_no_value_yet(level, charging, expected):
+    fields = {
+        "chargingState": charging, "chargingGunState": charging, "chargingType": 2,
+        "fuelRange": 0, "chargingVoltage": 0, "chargingCurrent": 20000,
+        "realtimePower": 0, "mileage": 0, "chargingTimeLevelPrc": level,
+    }  # fmt: skip
+    charge = charge_from_fields(fields, 1_800_000_000)
+    assert charge.charge_time_remaining_min == expected
+    assert (charge.estimated_completion_time is None) == (expected is None)

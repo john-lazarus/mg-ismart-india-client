@@ -287,7 +287,8 @@ _ENERGY_FACTOR = 0.1
 _WORKING_VOLTAGE_FACTOR = 2.5
 # chargingTimeLevelPrc sends this when no target/countdown applies. A car that is
 # not charging can send other values too (1023, 2047, 8191), so idle is always None.
-_TIME_LEVEL_NA = 0xFFFF
+# 8191 also shows for up to a minute after a charge starts: no value yet.
+_TIME_LEVEL_NA = (0xFFFF, 8191)
 
 
 def _amps(raw: int | None) -> float | None:
@@ -348,7 +349,7 @@ def charge_from_fields(
         end_time=cs.get("endTime") or None,
         charge_time_remaining_min=(
             None
-            if time_level == _TIME_LEVEL_NA or not cs["chargingState"]
+            if time_level in _TIME_LEVEL_NA or not cs["chargingState"]
             else time_level
         ),
         charging_pile_id=cs.get("chargingPileID") or None,
