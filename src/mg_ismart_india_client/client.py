@@ -1548,6 +1548,8 @@ class MgIndiaClient:
         is far too low, or a plug that is not there. The last good value of that car
         then stays, for up to 24 hours. ``raw`` keeps what the car sent.
 
+        A Comet sends its GPS speed in whole km/h; ``gps.speed_kmh`` allows for that.
+
         :param include_charge: also poll for and attach the charging frame.
         :returns: the vehicle status, with :attr:`~..models.Status.charge` set
             when a charging frame was seen.
@@ -1576,6 +1578,11 @@ class MgIndiaClient:
         A parked electric car now and then sends placeholders for the battery level,
         the range and the plug. The last good value then stays, for up to a day.
         """
+        gps = status.gps
+        if gps and gps.speed_kmh is not None and is_comet(car):
+            # The Comet sends whole km/h, not tenths. Taken from ``raw``, so never twice.
+            speed = float(gps.raw["wayPoint"]["speed"])
+            status = replace(status, gps=replace(gps, speed_kmh=speed))
         charge = status.charge
         if car is not None and car.is_electric:
             good = self._good.setdefault(car.vin, {})

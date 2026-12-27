@@ -2,6 +2,7 @@
 
 import asyncio
 
+import fake_mg
 import pytest
 from fake_mg import (
     ASTOR,
@@ -403,3 +404,29 @@ def test_a_spare_level_in_the_charging_reply_is_not_used(mg):
     basic = {"fuelLevelPrc": 85, "extendedData1": 0}
     status = reader(mg, "new")(basic, {"powerLevelPrc": 0, "extendedData1": 86})
     assert level(status) == (85, 85.0)
+
+
+# --- speed ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "series, speed", [("E230", 67.0), ("F520SR MY26", 6.7)], ids=["comet", "tomahawk"]
+)
+def test_the_comet_sends_whole_kmh(mg, server, monkeypatch, series, speed):
+    car = {"vin": COMET, "brandName": "MG", "modelName": "EV", "series": series}
+    mg.new[LIST], mg.old_cars = [{"vinList": [car]}], [car]
+    monkeypatch.setitem(fake_mg._GPS["wayPoint"], "speed", 67)
+    monkeypatch.setitem(fake_mg._GPS, "gpsStatus", "fix3D")
+    way = fake_mg.REPLIES["comet_live_status"]["gpsPosition"]["wayPoint"]
+    monkeypatch.setitem(way, "speed", 67)
+    status = reader(mg, server)({"powerMode": 2})
+    assert (status.gps.speed_kmh, status.is_moving) == (speed, True)
+    assert status.gps.raw["wayPoint"]["speed"] == 67
+
+
+def test_speed_of_a_saved_comet_reading(mg):
+    client = reader(mg, "new").client
+    reply = recorded("comet_saved_status")
+    reply["gpsPosition"]["wayPoint"]["speed"] = 67
+    mg.new[SAVED] = [reply]
+    assert run(client.saved_status()).gps.speed_kmh == 67.0
