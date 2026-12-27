@@ -108,6 +108,8 @@ WINDOW_FIELDS = {
 COMET_CHECK_DELAY = 10.0
 # How long the last good reading of a parked car may stand in for a wrong one.
 GOOD_READING_SECONDS = 24 * 3600
+# And how long the last range may, after the car was driven or while it is on.
+RECENT_RANGE_SECONDS = 3600
 # The raw current in a placeholder charging reply, which also has no voltage.
 PLACEHOLDER_CURRENT = 12000
 VIN_CHANGED = "VIN changed before the command was sent"
@@ -1548,6 +1550,9 @@ class MgIndiaClient:
         is far too low, or a plug that is not there. The last good value of that car
         then stays, for up to 24 hours. ``raw`` keeps what the car sent.
 
+        Right after a drive, or while the car is on, a range far below the last one
+        is replaced by that one, lowered with the battery level, for up to an hour.
+
         A Comet sends its GPS speed in whole km/h; ``gps.speed_kmh`` allows for that.
 
         :param include_charge: also poll for and attach the charging frame.
@@ -1650,6 +1655,21 @@ class MgIndiaClient:
 
             for name, twin in (("range", "charge_range"), ("charge_range", "range")):
                 value, then = last(name, twin)
+                if value is None:
+                    # Driven on or not idle: the last range, lowered with the level.
+                    recent = [good[n] for n in (name, twin) if n in good]
+                    if name in sent and recent and not (charge and charge.is_charging):
+                        value, then, _, measured = max(recent, key=lambda g: g[3])
+                        if (
+                            now - measured <= RECENT_RANGE_SECONDS
+                            and then
+                            and level
+                            and level > 5
+                            and round(level - then, 1) <= 0
+                            and (not sent[name] or sent[name] < 0.7 * value * level / then)
+                        ):
+                            kept[name] = round(value * level / then)
+                    continue
                 # A lower percentage lowers the range that can still be believed.
                 scale = min(1, level / then) if level and then else 1
                 if (

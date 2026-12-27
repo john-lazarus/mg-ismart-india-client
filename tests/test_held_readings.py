@@ -274,6 +274,7 @@ def saved(mg, client, **basic):
 def test_saved_range_is_held_at_the_same_odometer(mg, mileage, distance):
     read = reader(mg, "new")
     read()
+    mg.now += 3660  # too old to stand in for a car that was driven
     assert saved(mg, read.client, mileage=mileage, **LOW).range_km == distance
 
 
@@ -430,3 +431,69 @@ def test_speed_of_a_saved_comet_reading(mg):
     reply["gpsPosition"]["wayPoint"]["speed"] = 67
     mg.new[SAVED] = [reply]
     assert run(client.saved_status()).gps.speed_kmh == 67.0
+
+
+# --- range right after a drive -------------------------------------------------------
+
+
+def driven(mg, server, wait=1800, range_km=56.0, **charge):
+    """A good reading at 69 %, then this one, 2.6 km and ``wait`` seconds later."""
+    read = reader(mg, server)
+
+    def at(percent, distance, mileage, **charge):
+        return read(
+            {"fuelLevelPrc": percent, "fuelRange": int(distance * 10), "mileage": mileage},
+            {"powerLevelPrc": percent * 10, "fuelRangeElec": int(distance * 10), **charge},
+        )
+
+    assert ranges(at(69, 138.0, 51015)) == (138.0, 138.0)
+    mg.now += wait
+    return at, at(67, range_km, 51041, **charge)
+
+
+@pytest.mark.parametrize("sent", [56.0, 0.0])
+def test_wrong_range_right_after_a_drive(mg, server, sent):
+    at, status = driven(mg, server, range_km=sent)
+    assert ranges(status) == (134, 134)
+    assert status.raw["basicVehicleStatus"]["fuelRange"] == sent * 10
+    # The replaced value is not a good one: the age is that of the last sent one.
+    mg.now += 1860
+    assert ranges(at(67, 56.0, 51041)) == (56.0, 56.0)
+
+
+def test_missing_range_after_a_drive(mg):
+    read = reader(mg, "new")
+    read({"fuelLevelPrc": 69, "fuelRange": 1380}, {"powerLevelPrc": 690, "fuelRangeElec": 1380})
+    status = read(
+        {"fuelLevelPrc": 67, "fuelRange": -128, "mileage": 51041},
+        {"powerLevelPrc": 670, "fuelRangeElec": -128},
+    )
+    assert ranges(status) == (134, 134)
+
+
+def test_lower_range_shows_after_an_hour(mg, server):
+    assert ranges(driven(mg, server, wait=3660)[1]) == (56.0, 56.0)
+
+
+def test_range_of_70_percent_after_a_drive_is_believed(mg, server):
+    assert ranges(driven(mg, server, range_km=94.0)[1]) == (94.0, 94.0)
+
+
+def test_range_after_a_drive_while_charging_is_as_sent(mg, server):
+    status = driven(mg, server, chargingState=1, chargingGunState=1)[1]
+    assert ranges(status) == (56.0, 56.0)
+
+
+@pytest.mark.parametrize(
+    "fuel, soc",
+    [(80, 800), (255, 2000), (5, 50)],
+    ids=["charged in between", "no level", "nearly empty"],
+)
+def test_range_after_a_drive_needs_a_level_that_fits(mg, server, fuel, soc):
+    read = reader(mg, server)
+    read({"fuelLevelPrc": 69, "fuelRange": 1380}, {"powerLevelPrc": 690, "fuelRangeElec": 1380})
+    status = read(
+        {"fuelLevelPrc": fuel, "fuelRange": 50, "mileage": 51041},
+        {"powerLevelPrc": soc, "fuelRangeElec": 50},
+    )
+    assert ranges(status) == (5.0, 5.0)
