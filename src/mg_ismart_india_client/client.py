@@ -1553,6 +1553,10 @@ class MgIndiaClient:
         Right after a drive, or while the car is on, a range far below the last one
         is replaced by that one, lowered with the battery level, for up to an hour.
 
+        A battery energy of 0 above 5 % is replaced by the last good one of the
+        parked car, together with the energy used since the last charge. Without
+        one, both are None.
+
         A Comet sends its GPS speed in whole km/h; ``gps.speed_kmh`` allows for that.
 
         :param include_charge: also poll for and attach the charging frame.
@@ -1687,6 +1691,17 @@ class MgIndiaClient:
             if placeholder and sent["plugged_in"]:
                 kept["plugged_in"] = last("plugged_in")[0] is not False
 
+            # An energy of 0 cannot be true above 5 %. With it, the energy used
+            # since the last charge is all of that charge, so the two go together.
+            # Held as sent, before they are scaled to the real pack.
+            if charge is not None:
+                energy = (charge.battery_energy_kwh, charge.power_usage_since_last_charge_kwh)
+                now_level = {**sent, **kept}
+                if energy[0]:
+                    sent["energy"] = energy
+                elif max(now_level["soc"] or 0, now_level["fuel_level"] or 0) > 5:
+                    kept["energy"] = last("energy")[0] or (None, None)
+
             if status.odometer_km is not None and status.status_time is not None:
                 measured = min(status.status_time, now)
                 then = last_level if level is None else level
@@ -1701,8 +1716,12 @@ class MgIndiaClient:
                 status, fuel_level=sent["fuel_level"], range_km=sent["range"]
             )
             if charge is not None:
+                if "energy" in sent:
+                    energy = sent["energy"]
                 charge = replace(
                     charge,
+                    battery_energy_kwh=energy[0],
+                    power_usage_since_last_charge_kwh=energy[1],
                     soc=sent["soc"],
                     range_km=sent["charge_range"],
                     is_plugged_in=sent["plugged_in"],

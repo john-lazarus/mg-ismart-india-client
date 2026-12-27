@@ -497,3 +497,42 @@ def test_range_after_a_drive_needs_a_level_that_fits(mg, server, fuel, soc):
         {"powerLevelPrc": soc, "fuelRangeElec": 50},
     )
     assert ranges(status) == (5.0, 5.0)
+
+
+# --- battery energy ------------------------------------------------------------------
+
+# A parked Comet at 39 %: 6.30 kWh in it and 10.92 used, as scaled to the real pack.
+ENERGY = {"powerLevelPrc": 390, "realtimePower": 75, "powerUsageSinceLastCharge": 130}
+NO_ENERGY = {"powerLevelPrc": 390, "realtimePower": 0, "powerUsageSinceLastCharge": 206}
+
+
+def energy(status):
+    return status.charge.battery_energy_kwh, status.charge.power_usage_since_last_charge_kwh
+
+
+def test_energy_of_0_is_held(mg, server):
+    read = reader(mg, server)
+    good = pytest.approx((6.30, 10.92), abs=0.005)
+    assert energy(read({"fuelLevelPrc": 39}, ENERGY)) == good
+    for _ in range(2):
+        status = read({"fuelLevelPrc": 39}, NO_ENERGY)
+        assert energy(status) == good
+    assert status.charge._raw["realtimePower"] == 0
+
+
+@pytest.mark.parametrize("basic, wait", [({"mileage": 50440}, 0), ({"powerMode": 2}, 0), ({}, DAY + 60)])
+def test_energy_of_0_without_a_last_good_value(mg, server, basic, wait):
+    read = reader(mg, server)
+    read({"fuelLevelPrc": 39}, ENERGY)
+    mg.now += wait
+    assert energy(read({"fuelLevelPrc": 39, **basic}, NO_ENERGY)) == (None, None)
+
+
+def test_energy_of_0_in_a_first_reading(mg, server):
+    assert energy(reader(mg, server)({"fuelLevelPrc": 39}, NO_ENERGY)) == (None, None)
+
+
+@pytest.mark.parametrize("percent", [0, 5])
+def test_energy_of_0_of_a_nearly_empty_battery_is_shown(mg, server, percent):
+    basic, charge = {"fuelLevelPrc": percent}, {**NO_ENERGY, "powerLevelPrc": percent * 10}
+    assert energy(reader(mg, server)(basic, charge)) == (0, pytest.approx(17.3))

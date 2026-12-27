@@ -123,7 +123,7 @@ def with_real_energy(charge: ChargeStatus, vehicle: Vehicle | None) -> ChargeSta
     fixed, pack = battery
     if not is_comet(vehicle):
         share = (charge.soc or 0) / 100
-        energy = charge.battery_energy_kwh
+        energy = charge.battery_energy_kwh or 0
         if abs(energy - fixed * share) >= abs(energy - pack * share):
             return charge
     total = charge.total_battery_capacity_kwh
@@ -131,7 +131,9 @@ def with_real_energy(charge: ChargeStatus, vehicle: Vehicle | None) -> ChargeSta
     used = charge.power_usage_since_last_charge_kwh
     return replace(
         charge,
-        battery_energy_kwh=charge.battery_energy_kwh * pack / fixed,
+        battery_energy_kwh=(
+            None if charge.battery_energy_kwh is None else charge.battery_energy_kwh * pack / fixed
+        ),
         last_charge_ending_power_kwh=None if ending is None else ending * pack / fixed,
         power_usage_since_last_charge_kwh=None if used is None else used * pack / fixed,
         total_battery_capacity_kwh=(
@@ -324,8 +326,9 @@ class ChargeStatus:
     charging_current: float
     """Charging current, amperes; positive while charging, ~0 A when idle, so gate
     on :attr:`is_charging`."""
-    battery_energy_kwh: float
-    """Energy currently in the pack, kilowatt-hours.
+    battery_energy_kwh: float | None
+    """Energy currently in the pack, kilowatt-hours. ``None`` when an electric car
+    sent 0 above 5 % and there is no last good value.
 
     A measured BMS figure, not SOC arithmetic, so ``battery_energy_kwh / (soc / 100)``
     recovers the vehicle's usable pack size — useful because the frame reports
