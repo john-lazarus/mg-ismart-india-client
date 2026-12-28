@@ -97,6 +97,10 @@ OUTAGE_SECONDS = 5 * 60
 # checked again for about this long.
 MOVE_CHECK_SECONDS = 30.0
 MOVE_CHECK_DELAY = 5.0
+SEAT_VENT_FIELDS = {
+    "driver": "front_left_seat_vent_level",
+    "passenger": "front_right_seat_vent_level",
+}
 # The status field of each window a command can name.
 WINDOW_FIELDS = {
     9: "driver_window_open",
@@ -1949,7 +1953,7 @@ class MgIndiaClient:
 
     async def _reached(
         self,
-        target: tuple[str | tuple[str, ...], bool],
+        target: tuple[str | tuple[str, ...], bool | int],
         vin: str | None,
         since: float | None = None,
     ) -> bool | None:
@@ -1970,6 +1974,9 @@ class MgIndiaClient:
         names = (target[0],) if isinstance(target[0], str) else target[0]
         measured = status.status_time
         states = [getattr(status, name) for name in names]
+        # A car that is off leaves the seat ventilation out: it is off as well.
+        if names[0] in SEAT_VENT_FIELDS.values() and status.power_mode_raw == 0:
+            states = [state or 0 for state in states]
         if self.vin != vin or measured is None or measured > time.time() or None in states:
             return None
         # parse_status reads some open driver windows as closed. That is no proof.
@@ -1988,7 +1995,7 @@ class MgIndiaClient:
         name: str,
         typ: int,
         params: list[tuple[int, bytes]],
-        target: tuple[str | tuple[str, ...], bool] | None = None,
+        target: tuple[str | tuple[str, ...], bool | int] | None = None,
         *,
         check_seconds: float = 0,
         check_any_error: bool = False,
@@ -2167,11 +2174,14 @@ class MgIndiaClient:
         Confirmed on a Hector Tomahawk EV, where MG refuses it unless the car is
         switched off and locked.
         """
-        if seat not in ("driver", "passenger"):
+        if seat not in SEAT_VENT_FIELDS:
             raise MgIndiaApiError("Seat must be driver or passenger")
         if level not in range(4):
             raise MgIndiaApiError("Seat ventilation level must be between 0 and 3")
-        param = 27 if seat == "driver" else 28
         await self._command(
-            "Seat ventilation", 22, [(param, bytes([level])), (255, b"\x00")]
+            "Seat ventilation",
+            22,
+            [(27 if seat == "driver" else 28, bytes([level])), (255, b"\x00")],
+            (SEAT_VENT_FIELDS[seat], level),
+            check_seconds=MOVE_CHECK_SECONDS,
         )
