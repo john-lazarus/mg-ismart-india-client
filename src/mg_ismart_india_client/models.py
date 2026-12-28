@@ -168,6 +168,7 @@ class Capabilities:
     tailgate: bool = False
     sunroof: bool = False
     heated_seats: bool = False
+    ventilated_seats: bool = False
     window_param_ids: tuple[int, ...] = ()
 
 
@@ -237,6 +238,10 @@ class Status:
     main_beam_on: bool | None = None
     front_left_seat_heat_level: int | None = None
     front_right_seat_heat_level: int | None = None
+    # 0 (off) to 3. Left is the driver's seat on the right-hand drive Tomahawk, which
+    # leaves both out while it is switched off.
+    front_left_seat_vent_level: int | None = None
+    front_right_seat_vent_level: int | None = None
     # Journey id changes when the car starts a new journey; distance is the car's raw value, unit not confirmed.
     current_journey_id: int | None = None
     current_journey_distance_raw: int | None = None

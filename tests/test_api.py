@@ -672,3 +672,18 @@ def test_command_rejection_keeps_failure_type(monkeypatch):
     assert (err.value.code, err.value.failure_type, err.value.reason) == (3, 7, None)
     assert str(err.value) == "Test failed: status b'\\x03'"
     assert c._post_tap_frame.await_count == 1  # no retry
+
+
+def test_seat_ventilation_levels_and_capability():
+    status = parse_status(
+        {"basicVehicleStatus": {"frontLeftSeatVentLevel": 3, "frontRightSeatVentLevel": 0}}
+    )
+    assert (status.front_left_seat_vent_level, status.front_right_seat_vent_level) == (3, 0)
+    off = parse_status({"basicVehicleStatus": {"powerMode": 0}})
+    assert (off.front_left_seat_vent_level, off.front_right_seat_vent_level) == (None, None)
+
+    def ventilated(**flags):
+        return discover_capabilities([{"configuration": {"S61": "1", **flags}}]).ventilated_seats
+
+    assert ventilated(SEATVENT="1") and not ventilated(SEATVENT="0")
+    assert not ventilated() and not ventilated(HeatedSeat="1")

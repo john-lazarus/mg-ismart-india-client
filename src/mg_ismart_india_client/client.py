@@ -372,6 +372,8 @@ def parse_status(
         main_beam_on=_bool(basic.get("mainBeamStatus")),
         front_left_seat_heat_level=_int(basic.get("frontLeftSeatHeatLevel"), 0, 255),
         front_right_seat_heat_level=_int(basic.get("frontRightSeatHeatLevel"), 0, 255),
+        front_left_seat_vent_level=_int(basic.get("frontLeftSeatVentLevel"), 0, 255),
+        front_right_seat_vent_level=_int(basic.get("frontRightSeatVentLevel"), 0, 255),
         vehicle_alerts=_vehicle_alerts(raw.get("extendedVehicleStatus")),
     )
 
@@ -417,6 +419,7 @@ def discover_capabilities(payloads: list[dict[str, Any]]) -> Capabilities:
         and (cfg.get("CTRLBOOT") is None or enabled(cfg["CTRLBOOT"])),
         sunroof=remote and enabled(cfg.get("S35")),
         heated_seats=remote and enabled(cfg.get("HeatedSeat")),
+        ventilated_seats=remote and enabled(cfg.get("SEATVENT")),
         window_param_ids=windows if remote else (),
     )
 
@@ -1285,7 +1288,7 @@ class MgIndiaClient:
             # It has none of the pages below. The flags in its vehicle list are
             # confirmed for the Tomahawk only.
             car = self._new_cars[self.vin]
-            codes = ("S61", "S35", "BOOT", "CTRLBOOT", "WINDOW", "T11")
+            codes = ("S61", "S35", "BOOT", "CTRLBOOT", "WINDOW", "T11", "SEATVENT")
             flags = {code: _vehicle_config(car, code) for code in codes}
             self.capabilities = discover_capabilities(
                 [{"configuration": flags}] if is_tomahawk(car) else []
@@ -2155,4 +2158,20 @@ class MgIndiaClient:
             "Heated seats",
             5,
             [(17, bytes([driver])), (18, bytes([passenger])), (255, b"\x00")],
+        )
+
+    async def control_ventilated_seat(self, seat: str, level: int) -> None:
+        """Set the ventilation of one front seat: 0 is off, 1 to 3 are the speeds.
+
+        ``seat`` is ``"driver"`` or ``"passenger"``; the other seat keeps its level.
+        Confirmed on a Hector Tomahawk EV, where MG refuses it unless the car is
+        switched off and locked.
+        """
+        if seat not in ("driver", "passenger"):
+            raise MgIndiaApiError("Seat must be driver or passenger")
+        if level not in range(4):
+            raise MgIndiaApiError("Seat ventilation level must be between 0 and 3")
+        param = 27 if seat == "driver" else 28
+        await self._command(
+            "Seat ventilation", 22, [(param, bytes([level])), (255, b"\x00")]
         )

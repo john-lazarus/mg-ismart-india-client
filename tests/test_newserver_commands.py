@@ -90,6 +90,9 @@ def test_command_needs_no_pin_and_is_sent_once(mg):
         (lambda c: c.control_windows(True, (9,)), "3", [(8, 0), (9, 1), (10, 0), (11, 0), (12, 0), (13, 3)]),
         (lambda c: c.control_sunroof(True), "3", [(8, 1), (9, 0), (10, 0), (11, 0), (12, 0), (13, 3)]),
         (lambda c: c.control_heated_seats(1, 2), "5", [(17, 1), (18, 2), (255, 0)]),
+        (lambda c: c.control_ventilated_seat("driver", 3), "22", [(27, 3), (255, 0)]),
+        (lambda c: c.control_ventilated_seat("driver", 0), "22", [(27, 0), (255, 0)]),
+        (lambda c: c.control_ventilated_seat("passenger", 1), "22", [(28, 1), (255, 0)]),
     ],
 )
 def test_same_types_and_parameters_as_the_old_server(mg, command, kind, params):
@@ -491,3 +494,19 @@ def test_unknown_completion_names_mg_code(mg, replies):
     with pytest.raises(MgIndiaCommandIndeterminate) as err:
         run(make_client(mg, ASTOR).release_tailgate())
     assert str(err.value) == "Tailgate completion is unknown (MG code 5)"
+
+
+@pytest.mark.parametrize("seat, level", [("rear", 1), ("driver", 4), ("driver", -1), ("driver", None)])
+def test_wrong_seat_ventilation_is_not_sent(mg, seat, level):
+    with pytest.raises(MgIndiaApiError, match="Seat"):
+        run(make_client(mg, ASTOR, pin=False).control_ventilated_seat(seat, level))
+    assert mg.commands_sent == 0 and mg.old_calls == []
+
+
+def test_seat_ventilation_refusal_says_what_to_do(mg):
+    reason = "Please confirm that the vehicle has been turned off and locked"
+    mg.new[CONTROL] = [(8, reason)]
+    with pytest.raises(MgIndiaCommandRefused) as err:
+        run(make_client(mg, ASTOR, pin=False).control_ventilated_seat("driver", 3))
+    assert (err.value.code, err.value.reason) == (8, reason)
+    assert mg.commands_sent == 1 and mg.old_calls == []
