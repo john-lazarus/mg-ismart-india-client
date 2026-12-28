@@ -1974,10 +1974,15 @@ class MgIndiaClient:
         names = (target[0],) if isinstance(target[0], str) else target[0]
         measured = status.status_time
         states = [getattr(status, name) for name in names]
+        seat = names[0] in SEAT_VENT_FIELDS.values()
         # A car that is off leaves the seat ventilation out: it is off as well.
-        if names[0] in SEAT_VENT_FIELDS.values() and status.power_mode_raw == 0:
+        if seat and status.power_mode_raw == 0:
             states = [state or 0 for state in states]
-        if self.vin != vin or measured is None or measured > time.time() or None in states:
+        if self.vin != vin or measured is None or None in states:
+            return None
+        # A Tomahawk's clock is a second or so ahead. For a seat the limit of
+        # newserver.is_filler is enough.
+        if measured > time.time() and not seat:
             return None
         # parse_status reads some open driver windows as closed. That is no proof.
         if (
