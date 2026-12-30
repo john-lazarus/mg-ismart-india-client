@@ -1318,7 +1318,8 @@ class MgIndiaClient:
                 pass
         if self.vin != operation_vin:
             raise MgIndiaApiError("VIN changed during capability discovery")
-        self.capabilities = discover_capabilities(payloads)
+        # The command has only been tried on the Tomahawk, on the newer server.
+        self.capabilities = replace(discover_capabilities(payloads), ventilated_seats=False)
         return self.capabilities
 
     async def _post_tap_frame(self, body: str, error_label: str) -> str:

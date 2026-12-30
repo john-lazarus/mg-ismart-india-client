@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 from dataclasses import asdict, replace
+from unittest.mock import AsyncMock
 
 import pytest
 from fake_mg import (
@@ -26,6 +27,7 @@ from fake_mg import (
 )
 
 from mg_ismart_india_client import (
+    Capabilities,
     ChargingStatusUnavailable,
     GpsStatus,
     MgIndiaApiError,
@@ -897,6 +899,15 @@ def test_tailgate_follows_ctrlboot(mg, flag, tailgate):
     # The older server's configuration blocks.
     flags = {"S61": "1", "BOOT": "1", **({} if flag is None else {"CTRLBOOT": flag})}
     assert discover_capabilities([{"configuration": flags}]).tailgate is tailgate
+
+
+def test_no_seat_ventilation_on_the_older_server(mg):
+    client = make_client(mg, ASTOR, server="old")
+    flags = {"S61": "1", "SEATVENT": "1", "HeatedSeat": "1"}
+    client.gateway_get = AsyncMock(return_value={"configuration": flags})
+    assert run(client.refresh_capabilities()) == Capabilities(
+        door_lock=True, find_my_car=True, heated_seats=True
+    )
 
 
 @pytest.mark.parametrize("flag, ventilated", [("1", True), ("0", False), (None, False)])
