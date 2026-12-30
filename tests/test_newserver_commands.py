@@ -90,6 +90,9 @@ def test_command_needs_no_pin_and_is_sent_once(mg):
         (lambda c: c.control_windows(True, (9,)), "3", [(8, 0), (9, 1), (10, 0), (11, 0), (12, 0), (13, 3)]),
         (lambda c: c.control_sunroof(True), "3", [(8, 1), (9, 0), (10, 0), (11, 0), (12, 0), (13, 3)]),
         (lambda c: c.control_heated_seats(1, 2), "5", [(17, 1), (18, 2), (255, 0)]),
+        (lambda c: c.control_ventilated_seat("driver", 3), "22", [(27, 3), (255, 0)]),
+        (lambda c: c.control_ventilated_seat("driver", 0), "22", [(27, 0), (255, 0)]),
+        (lambda c: c.control_ventilated_seat("passenger", 1), "22", [(28, 1), (255, 0)]),
     ],
 )
 def test_same_types_and_parameters_as_the_old_server(mg, command, kind, params):
@@ -491,3 +494,69 @@ def test_unknown_completion_names_mg_code(mg, replies):
     with pytest.raises(MgIndiaCommandIndeterminate) as err:
         run(make_client(mg, ASTOR).release_tailgate())
     assert str(err.value) == "Tailgate completion is unknown (MG code 5)"
+
+
+@pytest.mark.parametrize("seat, level", [("rear", 1), ("driver", 4), ("driver", -1), ("driver", None)])
+def test_wrong_seat_ventilation_is_not_sent(mg, seat, level):
+    with pytest.raises(MgIndiaApiError, match="Seat"):
+        run(make_client(mg, ASTOR, pin=False).control_ventilated_seat(seat, level))
+    assert mg.commands_sent == 0 and mg.old_calls == []
+
+
+def test_seat_ventilation_refusal_says_what_to_do(mg):
+    reason = "Please confirm that the vehicle has been turned off and locked"
+    mg.new[CONTROL] = [(8, reason)]
+    with pytest.raises(MgIndiaCommandRefused) as err:
+        run(make_client(mg, ASTOR, pin=False).control_ventilated_seat("driver", 3))
+    assert (err.value.code, err.value.reason) == (8, reason)
+    assert mg.commands_sent == 1 and mg.old_calls == []
+
+
+def seats(mg, driver, passenger, power=2):
+    levels = {"frontLeftSeatVentLevel": driver, "frontRightSeatVentLevel": passenger}
+    levels = {key: value for key, value in levels.items() if value is not None}
+    return mg.fresh("astor_live_status", powerMode=power, **levels)
+
+
+@pytest.mark.parametrize(
+    "seat, level, looks",
+    [
+        ("driver", 3, [(3, 0)]),
+        ("driver", 2, [(3, 1), (2, 1)]),
+        ("passenger", 1, [(0, 0), (0, 1)]),
+        ("driver", 0, [(0, 3)]),
+        ("passenger", 0, [(None, None, 0)]),  # the car switched itself off with the last seat
+    ],
+)
+def test_seat_ventilation_proven_after_code_4(mg, seat, level, looks):
+    mg.new[CONTROL] = [PENDING, (4, "x")]
+    mg.new[STATUS] = [seats(mg, *look) for look in looks]
+    run(make_client(mg, ASTOR).control_ventilated_seat(seat, level))
+    assert mg.commands_sent == 1 and mg.count(STATUS) == len(looks) and mg.old_calls == []
+
+
+@pytest.mark.parametrize("level, look", [(3, (0, 3)), (3, (None, None, 0)), (0, (2, 0)), (0, (None, None, 2))])
+def test_seat_ventilation_unproven_stays_unknown(mg, level, look):
+    mg.new[CONTROL] = [PENDING, (4, "x")]
+    mg.new[STATUS] = [seats(mg, *look)] * 20
+    with pytest.raises(MgIndiaCommandIndeterminate, match="MG code 4"):
+        run(make_client(mg, ASTOR).control_ventilated_seat("driver", level))
+    assert mg.commands_sent == 1 and mg.count(STATUS) > 1
+
+
+@pytest.mark.parametrize("ahead, proven", [(0, True), (2, True), (600, False)])
+def test_a_clock_slightly_ahead_still_proves_the_command(mg, ahead, proven):
+    """The Tomahawk's readings arrive a second or two before the time they carry."""
+    client = make_client(mg, ASTOR)
+
+    def look():
+        return {**seats(mg, 1, 0)(), "statusTime": int(mg.now) + ahead}
+
+    mg.new[CONTROL], mg.new[STATUS] = [PENDING, (4, "x")], [look] * 20
+    if proven:
+        run(client.control_ventilated_seat("driver", 1))
+        assert mg.count(STATUS) == 1
+    else:
+        with pytest.raises(MgIndiaCommandIndeterminate):
+            run(client.control_ventilated_seat("driver", 1))
+    assert mg.commands_sent == 1

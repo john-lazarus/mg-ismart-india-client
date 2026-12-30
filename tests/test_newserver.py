@@ -148,6 +148,8 @@ def test_comet_status_and_charging(mg):
         "main_beam_on": False,
         "front_left_seat_heat_level": None,
         "front_right_seat_heat_level": None,
+        "front_left_seat_vent_level": None,
+        "front_right_seat_vent_level": None,
         "current_journey_id": 1,
         "current_journey_distance_raw": 0,
         "vehicle_alerts": (),
@@ -630,7 +632,8 @@ def test_tomahawk_controls_come_from_its_list_entry(mg, engine, names):
     mg.new[LIST] = [{"vinList": [car]}]
     assert asdict(run(make_client(mg).refresh_capabilities())) == {
         "climate": True, "door_lock": True, "find_my_car": True, "tailgate": True,
-        "sunroof": True, "heated_seats": False, "window_param_ids": (9, 10, 11, 12),
+        "sunroof": True, "heated_seats": False, "ventilated_seats": False,
+        "window_param_ids": (9, 10, 11, 12),
     }  # fmt: skip
     assert {call[0] for call in mg.calls} == {LOGIN, LIST} and mg.old_calls == []
 
@@ -894,3 +897,12 @@ def test_tailgate_follows_ctrlboot(mg, flag, tailgate):
     # The older server's configuration blocks.
     flags = {"S61": "1", "BOOT": "1", **({} if flag is None else {"CTRLBOOT": flag})}
     assert discover_capabilities([{"configuration": flags}]).tailgate is tailgate
+
+
+@pytest.mark.parametrize("flag, ventilated", [("1", True), ("0", False), (None, False)])
+def test_seat_ventilation_follows_seatvent(mg, flag, ventilated):
+    car = tomahawk()
+    if flag is not None:
+        car["vehicleModelConfiguration"].append({"itemCode": "SEATVENT", "itemValue": flag})
+    mg.new[LIST] = [{"vinList": [car]}]
+    assert run(make_client(mg).refresh_capabilities()).ventilated_seats is ventilated

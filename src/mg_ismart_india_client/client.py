@@ -97,6 +97,10 @@ OUTAGE_SECONDS = 5 * 60
 # checked again for about this long.
 MOVE_CHECK_SECONDS = 30.0
 MOVE_CHECK_DELAY = 5.0
+SEAT_VENT_FIELDS = {
+    "driver": "front_left_seat_vent_level",
+    "passenger": "front_right_seat_vent_level",
+}
 # The status field of each window a command can name.
 WINDOW_FIELDS = {
     9: "driver_window_open",
@@ -372,6 +376,8 @@ def parse_status(
         main_beam_on=_bool(basic.get("mainBeamStatus")),
         front_left_seat_heat_level=_int(basic.get("frontLeftSeatHeatLevel"), 0, 255),
         front_right_seat_heat_level=_int(basic.get("frontRightSeatHeatLevel"), 0, 255),
+        front_left_seat_vent_level=_int(basic.get("frontLeftSeatVentLevel"), 0, 255),
+        front_right_seat_vent_level=_int(basic.get("frontRightSeatVentLevel"), 0, 255),
         vehicle_alerts=_vehicle_alerts(raw.get("extendedVehicleStatus")),
     )
 
@@ -417,6 +423,7 @@ def discover_capabilities(payloads: list[dict[str, Any]]) -> Capabilities:
         and (cfg.get("CTRLBOOT") is None or enabled(cfg["CTRLBOOT"])),
         sunroof=remote and enabled(cfg.get("S35")),
         heated_seats=remote and enabled(cfg.get("HeatedSeat")),
+        ventilated_seats=remote and enabled(cfg.get("SEATVENT")),
         window_param_ids=windows if remote else (),
     )
 
@@ -1285,7 +1292,7 @@ class MgIndiaClient:
             # It has none of the pages below. The flags in its vehicle list are
             # confirmed for the Tomahawk only.
             car = self._new_cars[self.vin]
-            codes = ("S61", "S35", "BOOT", "CTRLBOOT", "WINDOW", "T11")
+            codes = ("S61", "S35", "BOOT", "CTRLBOOT", "WINDOW", "T11", "SEATVENT")
             flags = {code: _vehicle_config(car, code) for code in codes}
             self.capabilities = discover_capabilities(
                 [{"configuration": flags}] if is_tomahawk(car) else []
@@ -1946,7 +1953,7 @@ class MgIndiaClient:
 
     async def _reached(
         self,
-        target: tuple[str | tuple[str, ...], bool],
+        target: tuple[str | tuple[str, ...], bool | int],
         vin: str | None,
         since: float | None = None,
     ) -> bool | None:
@@ -1967,7 +1974,15 @@ class MgIndiaClient:
         names = (target[0],) if isinstance(target[0], str) else target[0]
         measured = status.status_time
         states = [getattr(status, name) for name in names]
-        if self.vin != vin or measured is None or measured > time.time() or None in states:
+        seat = names[0] in SEAT_VENT_FIELDS.values()
+        # A car that is off leaves the seat ventilation out: it is off as well.
+        if seat and status.power_mode_raw == 0:
+            states = [state or 0 for state in states]
+        if self.vin != vin or measured is None or None in states:
+            return None
+        # A Tomahawk's clock is a second or so ahead. For a seat the limit of
+        # newserver.is_filler is enough.
+        if measured > time.time() and not seat:
             return None
         # parse_status reads some open driver windows as closed. That is no proof.
         if (
@@ -1985,7 +2000,7 @@ class MgIndiaClient:
         name: str,
         typ: int,
         params: list[tuple[int, bytes]],
-        target: tuple[str | tuple[str, ...], bool] | None = None,
+        target: tuple[str | tuple[str, ...], bool | int] | None = None,
         *,
         check_seconds: float = 0,
         check_any_error: bool = False,
@@ -2155,4 +2170,23 @@ class MgIndiaClient:
             "Heated seats",
             5,
             [(17, bytes([driver])), (18, bytes([passenger])), (255, b"\x00")],
+        )
+
+    async def control_ventilated_seat(self, seat: str, level: int) -> None:
+        """Set the ventilation of one front seat: 0 is off, 1 to 3 are the speeds.
+
+        ``seat`` is ``"driver"`` or ``"passenger"``; the other seat keeps its level.
+        Confirmed on a Hector Tomahawk EV, where MG refuses it unless the car is
+        switched off and locked.
+        """
+        if seat not in SEAT_VENT_FIELDS:
+            raise MgIndiaApiError("Seat must be driver or passenger")
+        if level not in range(4):
+            raise MgIndiaApiError("Seat ventilation level must be between 0 and 3")
+        await self._command(
+            "Seat ventilation",
+            22,
+            [(27 if seat == "driver" else 28, bytes([level])), (255, b"\x00")],
+            (SEAT_VENT_FIELDS[seat], level),
+            check_seconds=MOVE_CHECK_SECONDS,
         )
