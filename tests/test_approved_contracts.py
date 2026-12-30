@@ -187,7 +187,7 @@ def test_bit_read_boundaries_preserve_valid_bits():
             read_msb_bits(b'\xa5', offset, count)
 
 
-@pytest.mark.parametrize('measured_at,expected', [(100, False), (None, False), (101, True), (103, False)])
+@pytest.mark.parametrize('measured_at,expected', [(100, False), (None, False), (101, True), (103, True), (113, False)])
 def test_lock_timeout_requires_independent_fresh_matching_status(monkeypatch, measured_at, expected):
     async def run():
         client = MgIndiaClient(object(), '0000000000', 'synthetic', vin='S' * 17)

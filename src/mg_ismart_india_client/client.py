@@ -110,6 +110,8 @@ WINDOW_FIELDS = {
 }
 # The Comet's AC can take a moment to show up in the status.
 COMET_CHECK_DELAY = 10.0
+# A car's clock can run a little ahead of ours (the Tomahawk's by about a second).
+CLOCK_AHEAD_SECONDS = 10.0
 # How long the last good reading of a parked car may stand in for a wrong one.
 GOOD_READING_SECONDS = 24 * 3600
 # And how long the last range may, after the car was driven or while it is on.
@@ -1974,15 +1976,12 @@ class MgIndiaClient:
         names = (target[0],) if isinstance(target[0], str) else target[0]
         measured = status.status_time
         states = [getattr(status, name) for name in names]
-        seat = names[0] in SEAT_VENT_FIELDS.values()
         # A car that is off leaves the seat ventilation out: it is off as well.
-        if seat and status.power_mode_raw == 0:
+        if names[0] in SEAT_VENT_FIELDS.values() and status.power_mode_raw == 0:
             states = [state or 0 for state in states]
         if self.vin != vin or measured is None or None in states:
             return None
-        # A Tomahawk's clock is a second or so ahead. For a seat the limit of
-        # newserver.is_filler is enough.
-        if measured > time.time() and not seat:
+        if measured > time.time() + CLOCK_AHEAD_SECONDS:
             return None
         # parse_status reads some open driver windows as closed. That is no proof.
         if (

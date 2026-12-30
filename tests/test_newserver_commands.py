@@ -544,19 +544,22 @@ def test_seat_ventilation_unproven_stays_unknown(mg, level, look):
     assert mg.commands_sent == 1 and mg.count(STATUS) > 1
 
 
+@pytest.mark.parametrize("command", [("control_ventilated_seat", "driver", 1), ("control_door_lock", True)])
 @pytest.mark.parametrize("ahead, proven", [(0, True), (2, True), (600, False)])
-def test_a_clock_slightly_ahead_still_proves_the_command(mg, ahead, proven):
+def test_a_clock_slightly_ahead_still_proves_the_command(mg, command, ahead, proven):
     """The Tomahawk's readings arrive a second or two before the time they carry."""
     client = make_client(mg, ASTOR)
 
     def look():
-        return {**seats(mg, 1, 0)(), "statusTime": int(mg.now) + ahead}
+        reading = seats(mg, 1, 0)()
+        reading["basicVehicleStatus"]["lockStatus"] = 1
+        return {**reading, "statusTime": int(mg.now) + ahead}
 
     mg.new[CONTROL], mg.new[STATUS] = [PENDING, (4, "x")], [look] * 20
     if proven:
-        run(client.control_ventilated_seat("driver", 1))
+        run(getattr(client, command[0])(*command[1:]))
         assert mg.count(STATUS) == 1
     else:
         with pytest.raises(MgIndiaCommandIndeterminate):
-            run(client.control_ventilated_seat("driver", 1))
+            run(getattr(client, command[0])(*command[1:]))
     assert mg.commands_sent == 1
