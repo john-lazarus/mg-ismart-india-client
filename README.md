@@ -106,6 +106,12 @@ ruff check src tests
 
 ## Release notes
 
+### 1.7.0b1 (beta)
+
+- New `control_ventilated_seat()`, the levels of both front seats in `Status`, and `Capabilities.ventilated_seats`. Only for the Hector Tomahawk for now. MG refuses it unless the car is switched off and locked. Thanks to @dhiru1602.
+- A command also counts as done when the car's clock is up to 10 seconds ahead. The Tomahawk's is about a second ahead, so commands that had worked could end as unknown.
+- The Comet's plug and battery energy no longer change for a single wrong reading while it is parked.
+
 ### 1.6.2
 
 - The Hector Tomahawk EV now counts as electric, so it gets battery and charging data. MG's vehicle list doesn't mark it as an EV. Its windows and sunroof are reported as available.
