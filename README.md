@@ -106,25 +106,16 @@ ruff check src tests
 
 ## Release notes
 
-### 1.6.2b3 (beta)
+### 1.6.2
 
+- The Hector Tomahawk EV now counts as electric, so it gets battery and charging data. MG's vehicle list doesn't mark it as an EV. Its windows and sunroof are reported as available.
 - A window or sunroof command that ends without a clear answer is checked against the car, and counts as done when the car shows it. An unknown completion now names MG's code when there is one.
-- No more 136 hours of charge time remaining just after a charge starts.
-- A 0% battery level from MG's newer server is replaced by the right one when the reply carries it.
-- The tailgate is not reported as available on a car that lists no control for it.
+- Wrong battery levels and ranges from a parked car are replaced by the last good reading. A wrong range right after a drive is replaced too, lowered with the battery level, for up to an hour.
+- A battery energy of 0 above 5 % is replaced by the last good value. Without one, `battery_energy_kwh` and `power_usage_since_last_charge_kwh` are None.
 - The Comet's speed was ten times too low.
-- A wrong or missing range right after a drive is replaced by the last good one, lowered with the battery level, for up to an hour.
-- A battery energy of 0 above 5 % is replaced by the last good value, or is None without one.
-
-### 1.6.2b2 (beta)
-
-- Keeps the last good battery level and range when a parked car sends a wrong one.
 - Battery energy on the Comet stays on its real pack size after the car has used some.
-- Windows, sunroof and tailgate are reported as available on the Hector Tomahawk.
-
-### 1.6.2b1 (beta)
-
-- The Hector Tomahawk EV now counts as electric, so it gets battery and charging data. MG's vehicle list doesn't mark it as an EV.
+- No more 136 hours of charge time remaining just after a charge starts.
+- The tailgate is not reported as available on a car that lists no control for it.
 
 ### 1.6.1
 
