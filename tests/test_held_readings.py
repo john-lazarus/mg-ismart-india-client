@@ -242,12 +242,65 @@ def test_plug_of_a_placeholder_reply_is_not_believed(mg, server):
     assert read().charge.is_plugged_in is False
     for _ in range(3):
         assert read({}, plugged).charge.is_plugged_in is False
-    # A reply without the two marks is believed, and so is one that says unplugged.
+    # A reply without the two marks is believed (by a Comet the second time),
+    # and so is one that says unplugged.
+    assert read({}, {"chargingGunState": 1}).charge.is_plugged_in is False
     assert read({}, {"chargingGunState": 1}).charge.is_plugged_in is True
     assert read({}, plugged).charge.is_plugged_in is True
     assert read({}, PLACEHOLDER).charge.is_plugged_in is False
     assert read({}, plugged).charge.is_plugged_in is False
     assert read({"mileage": 50440}, plugged).charge.is_plugged_in is True
+
+
+PLUG = {"chargingGunState": 1}
+PLUG_CHARGING = {"chargingGunState": 1, "chargingState": 1}
+
+
+def plugs(read, *charges):
+    return [read({}, charge).charge.is_plugged_in for charge in charges]
+
+
+def zs_ev(mg):
+    car = {"vin": COMET, "modelName": "ZS EV", "series": "New ZS", "modelYear": "2024"}
+    mg.new[LIST], mg.old_cars = [{"vinList": [car]}], [car]
+
+
+@pytest.mark.parametrize(
+    "sent, shown",
+    [
+        ([{}, PLUG, {}], [False, False, False]),
+        ([{}, PLUG, {}, PLUG], [False, False, False, False]),
+        ([{}, PLUG, PLUG, PLUG], [False, False, True, True]),
+        ([{}, PLUG_CHARGING], [False, True]),
+        ([{}, PLUG, PLUG_CHARGING], [False, False, True]),
+        ([PLUG], [True]),  # no last good state
+    ],
+)
+def test_a_new_plug_of_a_parked_comet(mg, server, sent, shown):
+    assert plugs(reader(mg, server), *sent) == shown
+
+
+def test_the_same_reading_does_not_confirm_a_plug(mg, server):
+    read = reader(mg, server)
+    read()
+    now = mg.now
+    for _ in range(2):
+        mg.now = now
+        status = read({}, PLUG)
+        assert status.charge.is_plugged_in is False
+    assert read({}, PLUG).charge.is_plugged_in is True
+
+
+def test_a_saved_reading_neither_confirms_nor_clears_a_plug(mg):
+    read = reader(mg, "new")
+    assert plugs(read, {}, PLUG) == [False, False]
+    saved(mg, read.client)
+    assert plugs(read, PLUG) == [True]
+
+
+def test_another_car_is_believed_at_once(mg, server):
+    zs_ev(mg)
+    assert plugs(reader(mg, server), {}, PLUG) == [False, True]
 
 
 def test_comet_ac_check_uses_the_reply_as_sent(mg, server):

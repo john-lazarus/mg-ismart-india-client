@@ -676,6 +676,8 @@ class MgIndiaClient:
         # VIN -> field -> (value, battery percentage with it, odometer, time) of the
         # last good reading of an electric car.
         self._good: dict[str, dict[str, tuple[Any, float | None, float, float]]] = {}
+        # VIN -> time of the Comet reading whose new plug is not believed yet.
+        self._new_plug: dict[str, int] = {}
         # (phone, password, error type, error args) of the last definitive login
         # refusal. "new" and "old" are what that server said for good. "auto" is the
         # older server's verdict after the newer one gave an unknown reason, and
@@ -1700,6 +1702,17 @@ class MgIndiaClient:
 
             if placeholder and sent["plugged_in"]:
                 kept["plugged_in"] = last("plugged_in")[0] is not False
+            elif charge is not None and is_comet(car):
+                # A parked Comet now and then reports a plug that is not there, once.
+                first = self._new_plug.get(car.vin)
+                if not sent["plugged_in"] or last("plugged_in")[0] is not False:
+                    self._new_plug.pop(car.vin, None)
+                elif first is not None and (status.status_time or 0) > first:
+                    del self._new_plug[car.vin]
+                else:
+                    kept["plugged_in"] = False
+                    if status.status_time is not None:
+                        self._new_plug[car.vin] = first or status.status_time
 
             # An energy of 0 cannot be true above 5 %. With it, the energy used
             # since the last charge is all of that charge, so the two go together.
