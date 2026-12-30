@@ -1722,6 +1722,17 @@ class MgIndiaClient:
                 now_level = {**sent, **kept}
                 if energy[0]:
                     sent["energy"] = energy
+                    previous, then = last("energy")
+                    # A parked car cannot gain energy, but a Comet now and then says so.
+                    if (
+                        is_comet(car)
+                        and previous
+                        and level is not None
+                        and then is not None
+                        and level <= then
+                        and energy[0] - previous[0] > max(0.3, 0.02 * previous[0])
+                    ):
+                        kept["energy"] = previous
                 elif max(now_level["soc"] or 0, now_level["fuel_level"] or 0) > 5:
                     kept["energy"] = last("energy")[0] or (None, None)
 

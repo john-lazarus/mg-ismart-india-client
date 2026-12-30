@@ -589,3 +589,46 @@ def test_energy_of_0_in_a_first_reading(mg, server):
 def test_energy_of_0_of_a_nearly_empty_battery_is_shown(mg, server, percent):
     basic, charge = {"fuelLevelPrc": percent}, {**NO_ENERGY, "powerLevelPrc": percent * 10}
     assert energy(reader(mg, server)(basic, charge)) == (0, pytest.approx(17.3))
+
+
+def at(read, percent, raw, **basic):
+    """A reading with ``raw`` tenths of a kWh, as the Comet counts them, in its battery."""
+    charge = {"powerLevelPrc": percent * 10, "realtimePower": raw, "powerUsageSinceLastCharge": 206 - raw}
+    return energy(read({"fuelLevelPrc": percent, **basic}, charge))
+
+
+def real(raw):
+    return pytest.approx((raw / 10 * 17.3 / 20.6, (206 - raw) / 10 * 17.3 / 20.6))
+
+
+@pytest.mark.parametrize("good, jump", [(200, 206), (182, 193), (172, 184)])
+def test_energy_jump_of_a_parked_comet_is_not_believed(mg, server, good, jump):
+    read = reader(mg, server)
+    assert at(read, 80, good) == real(good)
+    # It is not remembered as good either, so it does not confirm itself.
+    for _ in range(2):
+        assert at(read, 80, jump) == real(good)
+    assert at(read, 80, good) == real(good)
+
+
+@pytest.mark.parametrize(
+    "good, percent, raw, basic",
+    [
+        (201, 80, 204, {}),  # 0.3 kWh but under 2 %
+        (175, 80, 176, {}),
+        (172, 81, 184, {}),  # a higher level
+        (172, 80, 184, {"mileage": 50440}),  # driven
+    ],
+)
+def test_energy_that_may_be_right_passes(mg, server, good, percent, raw, basic):
+    read = reader(mg, server)
+    at(read, 80, good)
+    assert at(read, percent, raw, **basic) == real(raw)
+
+
+def test_energy_jump_of_another_car_passes(mg, server):
+    zs_ev(mg)
+    read = reader(mg, server)
+    # A ZS EV with 50.3 kWh, which is scaled from 72 when its energy fits that better.
+    at(read, 30, 200)
+    assert at(read, 30, 206)[0] == pytest.approx(20.6 * 50.3 / 72)
